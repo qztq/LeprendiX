@@ -10,9 +10,12 @@ import base64
 import json
 import sqlite3
 import re
+import math
 from flask import Flask, request, jsonify, send_from_directory
 from src.config_loader import CONFIG
 from src.companion_contracts import get_contract_directory, load_contracts
+from src.material_orders import load_dgkp_settings, save_dgkp_settings_from_data_url
+from src.patient_archive import ensure_archive_folder_column
 from src.project_paths import get_app_directory
 
 
@@ -44,11 +47,19 @@ def _resolve_companion_dir():
 
 
 class MobileServer:
-    def __init__(self, callback_function, status_callback=None, batch_callback=None, db_path=None):
+    def __init__(
+        self,
+        callback_function,
+        status_callback=None,
+        batch_callback=None,
+        db_path=None,
+        archive_folder_picker=None,
+    ):
         self.app = Flask(__name__)
         self.callback = callback_function
         self.status_callback = status_callback
         self.batch_callback = batch_callback
+        self.archive_folder_picker = archive_folder_picker
         self.db_path = db_path or os.path.join(
             get_app_directory(), 'patienten.db'
         )
@@ -86,6 +97,12 @@ class MobileServer:
         self.app.add_url_rule('/status', 'status', self.handle_status, methods=['GET', 'OPTIONS'])
         self.app.add_url_rule('/report_status', 'report_status', self.handle_report_status, methods=['POST', 'OPTIONS'])
         self.app.add_url_rule('/contracts', 'contracts', self.handle_contracts, methods=['GET', 'OPTIONS'])
+        self.app.add_url_rule(
+            '/dgkp-settings',
+            'dgkp_settings',
+            self.handle_dgkp_settings,
+            methods=['GET', 'POST', 'OPTIONS'],
+        )
         self.app.add_url_rule('/app-version', 'app_version', self.handle_app_version, methods=['GET'])
 
     def serve_companion_index(self):
@@ -146,6 +163,68 @@ class MobileServer:
             }), 500
         return jsonify({"status": "ok", "contracts": contracts})
 
+    def handle_dgkp_settings(self):
+        if request.method == 'OPTIONS':
+            return jsonify({"status": "ok"})
+        authorization = request.headers.get("Authorization", "")
+        supplied_token = (
+            authorization[len("Bearer "):].strip()
+            if authorization.startswith("Bearer ")
+            else ""
+        )
+        if supplied_token != self.token:
+            return jsonify({"status": "error", "message": "Unauthorized"}), 403
+
+        if request.method == "GET":
+            try:
+                settings = load_dgkp_settings()
+                signature = ""
+                signature_path = settings["signature"]
+                if signature_path and os.path.isfile(signature_path):
+                    with open(signature_path, "rb") as signature_file:
+                        signature = (
+                            "data:image/png;base64,"
+                            + base64.b64encode(signature_file.read()).decode("ascii")
+                        )
+                return jsonify({
+                    "status": "ok",
+                    "phone": settings["phone"],
+                    "signature": signature,
+                })
+            except (OSError, RuntimeError) as error:
+                logging.exception("DGKP-Einstellungen konnten nicht geladen werden.")
+                return jsonify({
+                    "status": "error",
+                    "message": f"DGKP-Einstellungen konnten nicht geladen werden: {error}",
+                }), 500
+
+        if request.content_length and request.content_length > 8 * 1024 * 1024:
+            return jsonify({
+                "status": "error",
+                "message": "Die Einstellungen überschreiten die erlaubte Größe.",
+            }), 413
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "error", "message": "Ungültige Einstellungen."}), 400
+        phone = data.get("phone")
+        signature = data.get("signature")
+        if not isinstance(phone, str) or not isinstance(signature, str):
+            return jsonify({
+                "status": "error",
+                "message": "Telefonnummer und Unterschrift müssen angegeben werden.",
+            }), 400
+        try:
+            settings = save_dgkp_settings_from_data_url(phone, signature)
+        except ValueError as error:
+            return jsonify({"status": "error", "message": str(error)}), 400
+        except OSError as error:
+            logging.exception("DGKP-Einstellungen konnten nicht gespeichert werden.")
+            return jsonify({
+                "status": "error",
+                "message": f"DGKP-Einstellungen konnten nicht gespeichert werden: {error}",
+            }), 500
+        return jsonify({"status": "ok", "phone": settings["phone"]})
+
     @staticmethod
     def handle_app_version():
         for root in _runtime_roots():
@@ -160,6 +239,9 @@ class MobileServer:
 
     def set_cancel_callback(self, callback):
         self.cancel_callback = callback
+
+    def set_archive_folder_picker(self, callback):
+        self.archive_folder_picker = callback
 
     def get_local_ip(self):
         """Determines the local network IP address."""
@@ -484,9 +566,15 @@ class MobileServer:
 
         token = req_json.get('token')
         records = req_json.get('records')
+        is_resync = req_json.get('resync') is True
 
         if token != self.token:
             return jsonify({"status": "error", "message": "Unauthorized"}), 403
+        if is_resync and (not isinstance(records, list) or len(records) != 1):
+            return jsonify({
+                "status": "error",
+                "message": "Eine erneute Synchronisierung muss genau einen Patienten enthalten.",
+            }), 400
 
         if records is None:
             return jsonify({"status": "ok", "message": "No records to sync", "synced_ids": []})
@@ -494,7 +582,7 @@ class MobileServer:
             return jsonify({"status": "error", "message": "Records must be a list of objects"}), 400
         if not records:
             return jsonify({"status": "ok", "message": "No records to sync", "synced_ids": []})
-        if not self.batch_callback:
+        if not is_resync and not self.batch_callback:
             logging.error("Batch-Sync abgelehnt: Kein Abschluss-Callback für den Stammdaten-Assistenten konfiguriert.")
             return jsonify({
                 "status": "error",
@@ -516,6 +604,8 @@ class MobileServer:
         updated_count = 0
         reactivated_count = 0
         processed_patients = []
+        moved_patient_folders = []
+        database_committed = False
 
         conn = None
         try:
@@ -523,8 +613,11 @@ class MobileServer:
             cursor = conn.cursor()
             cursor.execute("PRAGMA table_info(patienten)")
             patient_columns = {column[1] for column in cursor.fetchall()}
+            ensure_archive_folder_column(conn)
             if 'krankenkasse' not in patient_columns:
                 cursor.execute("ALTER TABLE patienten ADD COLUMN krankenkasse TEXT DEFAULT ''")
+            if 'email' not in patient_columns:
+                cursor.execute("ALTER TABLE patienten ADD COLUMN email TEXT DEFAULT ''")
 
             for record in records:
                 record_id = record['id'].strip()
@@ -545,7 +638,11 @@ class MobileServer:
                 nachname = (patient.get('nachname') or '').strip()
                 vsnr = (patient.get('vsnr') or '').strip()
                 krankenkasse = (patient.get('krankenkasse') or '').strip()
-                diagnose = patient.get('diagnose') or 'Z71'
+                email = (patient.get('email') or '').strip()
+                diagnose = (
+                    str(patient.get('diagnose') or '').strip()
+                    or str(CONFIG.get('DEFAULT_DIAGNOSE') or '').strip()
+                )
                 plz = (patient.get('plz') or '').strip()
                 ort = (patient.get('ort') or '').strip()
                 strasse = (patient.get('strasse') or '').strip()
@@ -556,12 +653,15 @@ class MobileServer:
                     km_geld = float(patient.get('kilometergeld', 0.0) or 0.0)
                 except (ValueError, TypeError):
                     km_geld = 0.0
+                is_hausbesuch = patient.get('is_hausbesuch') is True
+                if is_hausbesuch:
+                    km_geld = math.ceil(max(0.0, km_geld))
 
                 contracts_package = record.get('contracts')
                 signature = record.get('signature')
                 if not signature and isinstance(contracts_package, dict):
                     signature = contracts_package.get('signatureImage')
-                if contracts_package or signature:
+                if not is_resync and (contracts_package or signature):
                     self._save_signed_contracts(
                         {"Vorname": vorname, "Nachname": nachname},
                         contracts_package,
@@ -572,7 +672,7 @@ class MobileServer:
                 if vsnr:
                     cursor.execute(
                         """
-                        SELECT id, is_archived FROM patienten
+                        SELECT id, is_archived, diagnose, vorname, nachname, archive_folder FROM patienten
                         WHERE versicherungsnummer = ?
                         ORDER BY CASE WHEN COALESCE(is_archived, 0) = 0 THEN 0 ELSE 1 END, id
                         LIMIT 1
@@ -584,7 +684,7 @@ class MobileServer:
                 if not existing_patient:
                     cursor.execute(
                         """
-                        SELECT id, is_archived FROM patienten
+                        SELECT id, is_archived, diagnose, vorname, nachname, archive_folder FROM patienten
                         WHERE nachname = ? AND vorname = ? AND plz = ?
                         ORDER BY CASE WHEN COALESCE(is_archived, 0) = 0 THEN 0 ELSE 1 END, id
                         LIMIT 1
@@ -598,14 +698,14 @@ class MobileServer:
                         """
                         INSERT OR IGNORE INTO patienten (
                             vorname, nachname, strasse, hausnummer, adresszusatz, plz, ort,
-                            anrede, versicherungsnummer, diagnose, krankenkasse, kilometergeld,
+                            anrede, versicherungsnummer, diagnose, krankenkasse, email, kilometergeld,
                             last_selected_kurznamen, invoiced_since_reset
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)
                         """,
                         (
                             vorname, nachname, strasse, hausnummer, adresszusatz, plz,
-                            ort, anrede, vsnr, diagnose, krankenkasse, km_geld
+                            ort, anrede, vsnr, diagnose, krankenkasse, email, km_geld
                         )
                     )
                     if cursor.rowcount == 1:
@@ -614,7 +714,7 @@ class MobileServer:
                     else:
                         cursor.execute(
                             """
-                            SELECT id, is_archived FROM patienten
+                            SELECT id, is_archived, diagnose, vorname, nachname, archive_folder FROM patienten
                             WHERE vorname = ? COLLATE NOCASE
                               AND nachname = ? COLLATE NOCASE
                               AND plz = ? COLLATE NOCASE
@@ -633,6 +733,59 @@ class MobileServer:
                 if existing_patient:
                     patient_id = existing_patient[0]
                     was_archived = bool(existing_patient[1])
+                    from src.patient_records import _move_archived_patient_folder
+
+                    moved_folder = _move_archived_patient_folder(
+                        {
+                            "vorname": existing_patient[3],
+                            "nachname": existing_patient[4],
+                            "is_archived": was_archived,
+                            "archive_folder": existing_patient[5],
+                        },
+                        if_active_missing=False,
+                    )
+                    else:
+                    from src.patient_records import _move_archived_patient_folder
+
+                    moved_folder = _move_archived_patient_folder(
+                        {
+                            "vorname": existing_patient[3],
+                            "nachname": existing_patient[4],
+                            "is_archived": False,
+                            "archive_folder": existing_patient[5],
+                        },
+                        if_active_missing=True,
+                    )
+                    if was_archived and not moved_folder:
+                    if not self.archive_folder_picker:
+                        raise FileNotFoundError(
+                            "Der archivierte Patientenordner wurde nicht gefunden. "
+                            "Bitte wählen Sie den Ordner im Archiv manuell aus."
+                        )
+                    selected_folder = self.archive_folder_picker({
+                        "vorname": existing_patient[3],
+                        "nachname": existing_patient[4],
+                    })
+                    if not selected_folder:
+                        raise FileNotFoundError(
+                            "Die Reaktivierung wurde abgebrochen, weil kein "
+                            "Patientenordner ausgewählt wurde."
+                        )
+                    moved_folder = _move_archived_patient_folder(
+                        {
+                            "vorname": existing_patient[3],
+                            "nachname": existing_patient[4],
+                            "is_archived": True,
+                            "archive_folder": existing_patient[5],
+                        },
+                        source_path=selected_folder,
+                    )
+                    if not moved_folder:
+                        raise FileNotFoundError(
+                            "Der ausgewählte Patientenordner ist nicht verfügbar."
+                        )
+                    if moved_folder:
+                    moved_patient_folders.append(moved_folder)
                     cursor.execute(
                         """
                         UPDATE patienten
@@ -647,16 +800,19 @@ class MobileServer:
                             versicherungsnummer = COALESCE(NULLIF(?, ''), versicherungsnummer),
                             diagnose = COALESCE(NULLIF(?, ''), diagnose),
                             krankenkasse = COALESCE(NULLIF(?, ''), krankenkasse),
+                            email = COALESCE(NULLIF(?, ''), email),
                             kilometergeld = CASE WHEN ? > 0 THEN ? ELSE kilometergeld END,
-                            is_archived = 0
+                            is_archived = 0,
+                            archive_folder = ''
                         WHERE id = ?
                         """,
                         (
                             vorname, nachname, strasse, hausnummer, adresszusatz,
                             plz, ort, anrede, vsnr,
-                            diagnose, krankenkasse, km_geld, km_geld, patient_id
+                            diagnose, krankenkasse, email, km_geld, km_geld, patient_id
                         )
                     )
+                    diagnose = diagnose or existing_patient[2] or ''
                     updated_count += 1
                     if was_archived:
                         reactivated_count += 1
@@ -677,8 +833,11 @@ class MobileServer:
                 })
 
             conn.commit()
+            database_committed = True
 
-            callback_completed = self.batch_callback(processed_patients)
+            callback_completed = True
+            if not is_resync:
+                callback_completed = self.batch_callback(processed_patients)
             if callback_completed is not True:
                 if self.status_callback:
                     self.status_callback(
@@ -696,7 +855,8 @@ class MobileServer:
             synced_ids = [patient["id"] for patient in processed_patients]
             if self.status_callback:
                 self.status_callback(
-                    f"Sync bestätigt: {imported_count} neu importiert, "
+                    f"{'Erneute Synchronisierung' if is_resync else 'Sync bestätigt'}: "
+                    f"{imported_count} neu importiert, "
                     f"{reactivated_count} archivierte reaktiviert, "
                     f"{updated_count - reactivated_count} aktualisiert."
                 )
@@ -713,6 +873,17 @@ class MobileServer:
         except Exception as e:
             if conn:
                 conn.rollback()
+            if not database_committed and moved_patient_folders:
+                from src.patient_records import _restore_moved_patient_folder
+
+                for moved_folder in reversed(moved_patient_folders):
+                    try:
+                        _restore_moved_patient_folder(moved_folder)
+                    except OSError:
+                        logging.exception(
+                            "Archivordner konnte nach fehlgeschlagenem Companion-Sync "
+                            "nicht wiederhergestellt werden."
+                        )
             logging.error(f"Error during handle_sync_batch: {e}", exc_info=True)
             return jsonify({"status": "error", "message": str(e), "synced_ids": synced_ids}), 500
         finally:

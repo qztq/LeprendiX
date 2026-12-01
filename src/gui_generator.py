@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from tkinter import filedialog, ttk, messagebox, simpledialog
 import sqlite3
 import datetime
 from PIL import Image, ImageTk
@@ -15,6 +15,11 @@ import calendar # Am Anfang der Datei zu den anderen Imports hinzufügen
 import logging
 import threading
 from src.config_loader import CONFIG
+from src.patient_archive import (
+    ensure_archive_folder_column,
+    move_archived_patient_folder,
+    restore_moved_patient_folder,
+)
 from src.project_paths import get_app_directory, get_resource_path
 from geopy.geocoders import Nominatim
 from geopy.exc import GeocoderTimedOut, GeocoderUnavailable
@@ -1735,7 +1740,32 @@ class HonorarGeneratorApp:
                 batch_callback=self.on_batch_synced,
                 db_path=DATABASE_NAME
             )
+            self.mobile_server.set_archive_folder_picker(
+                self._choose_archive_folder_for_sync
+            )
             self.mobile_server.start()
+
+    def _choose_archive_folder_for_sync(self, patient):
+        completed = threading.Event()
+        selected = {"path": ""}
+        folder_name = (
+            f"{patient.get('nachname') or ''} {patient.get('vorname') or ''}".strip()
+        )
+
+        def choose_folder():
+            try:
+                selected["path"] = filedialog.askdirectory(
+                    parent=self.root,
+                    title=f"Archivordner für {folder_name} auswählen",
+                    initialdir=CONFIG.get("ARCHIVE_DIR") or None,
+                )
+            finally:
+                completed.set()
+
+        self.root.after(0, choose_folder)
+        if not completed.wait(timeout=300):
+            raise TimeoutError("Die Auswahl des Patientenordners wurde nicht abgeschlossen.")
+        return selected["path"]
 
     def on_batch_synced(self, synced_patients):
         """Callback für Monats-Batch-Synchronisation vom Companion-Tablet."""
@@ -2078,6 +2108,11 @@ class HonorarGeneratorApp:
         self.scan_dialog.destroy()
 
     def open_scan_dialog(self):
+        if hasattr(self, "scan_dialog") and self.scan_dialog.winfo_exists():
+            self.scan_dialog.lift()
+            self.scan_dialog.focus_force()
+            return
+
         self.setup_mobile_server()
         self.mobile_server.send_ping()
         
@@ -2179,14 +2214,16 @@ class HonorarGeneratorApp:
         # Daten laden
         conn = sqlite3.connect(DATABASE_NAME)
         cursor = conn.cursor()
-        cursor.execute("SELECT id, vorname, nachname FROM patienten WHERE is_archived = 1 ORDER BY nachname")
+        ensure_archive_folder_column(conn)
+        conn.commit()
+        cursor.execute("SELECT id, vorname, nachname, archive_folder FROM patienten WHERE is_archived = 1 ORDER BY nachname")
         all_archived_patients = cursor.fetchall()
         conn.close()
         
         def update_list(*args):
             search_term = search_var.get().lower()
             lb.delete(0, tk.END)
-            for pid, vn, nn in all_archived_patients:
+            for pid, vn, nn, _archive_folder in all_archived_patients:
                 full_str = f"{nn} {vn} (ID: {pid})"
                 if search_term in full_str.lower():
                     lb.insert(tk.END, full_str)
@@ -2208,32 +2245,79 @@ class HonorarGeneratorApp:
             patient_data = next((p for p in all_archived_patients if p[0] == pid), None)
             if not patient_data: return
             
-            _, vn, nn = patient_data
+            _, vn, nn, archive_folder = patient_data
             folder_name = f"{nn} {vn}"
             
             if messagebox.askyesno("Reaktivieren", f"Möchten Sie '{folder_name}' reaktivieren?\nDer Ordner wird aus dem Archiv zurückverschoben."):
-                # 1. DB Update
-                conn = sqlite3.connect(DATABASE_NAME)
-                cursor = conn.cursor()
-                cursor.execute("UPDATE patienten SET is_archived = 0 WHERE id = ?", (pid,))
-                
-                # NEU: Dazugehörige Stammdatenleistung ebenfalls reaktivieren
-                cursor.execute("UPDATE stammdaten_leistungen SET is_archived = 0 WHERE kurzname=?", (nn,))
-                
-                conn.commit()
-                conn.close()
-                
-                # 2. Ordner verschieben
                 archive_dir = CONFIG.get('ARCHIVE_DIR')
                 base_dir = CONFIG.get('PATIENT_BASE_DIR')
-                src = os.path.join(archive_dir, folder_name)
-                dst = os.path.join(base_dir, folder_name)
-                
-                if os.path.exists(src):
-                    shutil.move(src, dst)
+                if archive_dir and not os.path.isabs(archive_dir):
+                    archive_dir = os.path.join(BASE_DIR, archive_dir)
+                if base_dir and not os.path.isabs(base_dir):
+                    base_dir = os.path.join(BASE_DIR, base_dir)
+                moved_folder = None
+                try:
+                    moved_folder = move_archived_patient_folder(
+                        {
+                            "vorname": vn,
+                            "nachname": nn,
+                            "is_archived": 1,
+                            "archive_folder": archive_folder,
+                        },
+                        base_dir or BASE_DIR,
+                        archive_dir,
+                    )
+                    if not moved_folder:
+                        selected_folder = filedialog.askdirectory(
+                            parent=archive_win,
+                            title=f"Archivordner für {folder_name} auswählen",
+                            initialdir=archive_dir or None,
+                        )
+                        if not selected_folder:
+                            return
+                        moved_folder = move_archived_patient_folder(
+                            {
+                                "vorname": vn,
+                                "nachname": nn,
+                                "is_archived": 1,
+                                "archive_folder": archive_folder,
+                            },
+                            base_dir or BASE_DIR,
+                            archive_dir,
+                            source_path=selected_folder,
+                        )
+                        if not moved_folder:
+                            raise FileNotFoundError(
+                                "Der ausgewählte Patientenordner konnte nicht verschoben werden."
+                            )
+                    with sqlite3.connect(DATABASE_NAME) as conn:
+                        ensure_archive_folder_column(conn)
+                        conn.execute(
+                            "UPDATE patienten SET is_archived = 0, archive_folder = '' WHERE id = ?",
+                            (pid,),
+                        )
+                        conn.execute(
+                            "UPDATE stammdaten_leistungen SET is_archived = 0 WHERE kurzname=?",
+                            (nn,),
+                        )
+                except (OSError, sqlite3.Error, ValueError) as error:
+                    try:
+                        restore_moved_patient_folder(moved_folder)
+                    except OSError:
+                        logging.exception(
+                            "Archivordner konnte nach fehlgeschlagener Reaktivierung nicht wiederhergestellt werden."
+                        )
+                    messagebox.showerror(
+                        "Reaktivierung fehlgeschlagen",
+                        f"Patient oder Ordner konnte nicht reaktiviert werden:\n{error}",
+                        parent=archive_win,
+                    )
+                    return
+
+                if moved_folder:
                     messagebox.showinfo("Erfolg", "Patient und Ordner erfolgreich reaktiviert.")
                 else:
-                    messagebox.showwarning("Hinweis", "Patient wurde in der Datenbank reaktiviert, aber der Ordner wurde im Archiv nicht gefunden.")
+                    messagebox.showwarning("Hinweis", "Patient wurde reaktiviert, aber der Ordner wurde im Archiv nicht gefunden.")
                 
                 archive_win.destroy()
                 self.search_patients() # Hauptliste aktualisieren

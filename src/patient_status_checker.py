@@ -5,7 +5,9 @@ import os
 import sys
 import shutil
 import json
+import logging
 from src.config_loader import CONFIG
+from src.patient_archive import archive_folder_destination, ensure_archive_folder_column
 
 class PatientStatusApp:
     def __init__(self, master, selection_callback=None, archive_callback=None):
@@ -148,6 +150,9 @@ class PatientStatusApp:
         except sqlite3.OperationalError:
             cursor.execute("ALTER TABLE patienten ADD COLUMN is_archived INTEGER DEFAULT 0")
             conn.commit()
+        try:
+            ensure_archive_folder_column(conn)
+            conn.commit()
         finally:
             conn.close()
 
@@ -204,6 +209,7 @@ class PatientStatusApp:
 
         patient_id = selected_item[0]
         full_name = self.tree.item(patient_id, 'values')[1]
+        moved_folder = None
         
         try:
             db_name = CONFIG.get('DATABASE_NAME', 'patienten.db')
@@ -234,23 +240,21 @@ class PatientStatusApp:
 
                 # Zielpfad im Archiv
                 archive_dir = CONFIG.get('ARCHIVE_DIR')
-                if not os.path.exists(archive_dir):
-                    os.makedirs(archive_dir)
+                dest_path = archive_folder_destination(
+                    archive_dir,
+                    os.path.basename(source_path),
+                )
                 
-                dest_path = os.path.join(archive_dir, os.path.basename(source_path))
-
                 # Verschieben
                 if os.path.exists(source_path):
-                    # Falls im Archiv schon ein Ordner so heißt, hängen wir einen Zeitstempel an
-                    if os.path.exists(dest_path):
-                        import datetime
-                        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                        dest_path = f"{dest_path}_{timestamp}"
-
                     shutil.move(source_path, dest_path)
+                    moved_folder = (source_path, dest_path)
                     
                     # Erst wenn das Verschieben geklappt hat, Status auf archiviert setzen (NICHT LÖSCHEN)
-                    cursor.execute("UPDATE patienten SET is_archived = 1 WHERE id=?", (patient_id,))
+                    cursor.execute(
+                        "UPDATE patienten SET is_archived = 1, archive_folder = ? WHERE id=?",
+                        (os.path.basename(dest_path), patient_id),
+                    )
                     
                     # NEU: Prüfen, ob noch andere aktive Patienten den gleichen Nachnamen haben
                     cursor.execute("SELECT COUNT(*) FROM patienten WHERE nachname = ? AND is_archived = 0 AND id != ?", (n_name, patient_id))
@@ -261,6 +265,7 @@ class PatientStatusApp:
                         cursor.execute("UPDATE stammdaten_leistungen SET is_archived = 1 WHERE kurzname=?", (n_name,))
                     
                     conn.commit()
+                    moved_folder = None
                     
                     messagebox.showinfo("Erfolg", f"Patient {full_name} wurde erfolgreich ins Archiv verschoben.")
                     self.load_patient_statuses()
@@ -272,6 +277,14 @@ class PatientStatusApp:
                     messagebox.showerror("Fehler", "Der gewählte Ordner existiert nicht.")
                     
         except Exception as e:
+            if moved_folder:
+                source_path, dest_path = moved_folder
+                try:
+                    if os.path.exists(dest_path) and not os.path.exists(source_path):
+                        os.makedirs(os.path.dirname(source_path), exist_ok=True)
+                        shutil.move(dest_path, source_path)
+                except OSError:
+                    logging.exception("Patientenordner konnte nach fehlgeschlagener Archivierung nicht wiederhergestellt werden.")
             messagebox.showerror("Fehler", f"Archivierung fehlgeschlagen:\n{e}")
         finally:
             conn.close()

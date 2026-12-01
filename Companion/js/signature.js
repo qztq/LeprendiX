@@ -73,15 +73,10 @@ class SignaturePad {
   }
 
   bindEvents() {
-    // Touch Events
-    this.canvas.addEventListener('touchstart', (e) => this.handlePointerStart(e), { passive: false });
-    this.canvas.addEventListener('touchmove', (e) => this.handlePointerMove(e), { passive: false });
-    window.addEventListener('touchend', (e) => this.handlePointerEnd(e), { passive: false });
-
-    // Mouse / Pointer Events
     this.canvas.addEventListener('pointerdown', (e) => this.handlePointerStart(e));
     this.canvas.addEventListener('pointermove', (e) => this.handlePointerMove(e));
-    window.addEventListener('pointerup', (e) => this.handlePointerEnd(e));
+    this.canvas.addEventListener('pointerup', (e) => this.handlePointerEnd(e));
+    this.canvas.addEventListener('pointercancel', (e) => this.handlePointerEnd(e));
 
     // Resize-Listener
     let resizeTimer = null;
@@ -92,13 +87,17 @@ class SignaturePad {
   }
 
   handlePointerStart(e) {
-    // Falls Event vom Canvas kommt
     if (e.target !== this.canvas) return;
     if (e.cancelable) e.preventDefault();
 
     this.isDrawing = true;
+    this.activePointerId = e.pointerId;
+    if (this.canvas.setPointerCapture) {
+      this.canvas.setPointerCapture(e.pointerId);
+    }
     const pt = this.getCanvasPoint(e);
     this.points = [pt];
+    this.hasDrawn = true;
 
     this.ctx.beginPath();
     this.ctx.arc(pt.x, pt.y, this.options.lineWidth / 2, 0, Math.PI * 2, true);
@@ -111,7 +110,7 @@ class SignaturePad {
   }
 
   handlePointerMove(e) {
-    if (!this.isDrawing) return;
+    if (!this.isDrawing || e.pointerId !== this.activePointerId) return;
     if (e.cancelable) e.preventDefault();
 
     const pt = this.getCanvasPoint(e);
@@ -142,8 +141,9 @@ class SignaturePad {
   }
 
   handlePointerEnd(e) {
-    if (!this.isDrawing) return;
+    if (!this.isDrawing || e.pointerId !== this.activePointerId) return;
     this.isDrawing = false;
+    this.activePointerId = null;
     this.points = [];
 
     if (typeof this.options.onEnd === 'function') {
@@ -152,10 +152,24 @@ class SignaturePad {
   }
 
   clear() {
-    const rect = this.canvas.getBoundingClientRect();
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.hasDrawn = false;
     this.points = [];
+  }
+
+  loadDataURL(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => {
+        const rect = this.canvas.getBoundingClientRect();
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.drawImage(image, 0, 0, rect.width || 400, rect.height || 180);
+        this.hasDrawn = true;
+        resolve();
+      };
+      image.onerror = () => reject(new Error('Die gespeicherte Unterschrift konnte nicht geladen werden.'));
+      image.src = dataUrl;
+    });
   }
 
   isEmpty() {
@@ -167,4 +181,3 @@ class SignaturePad {
     return this.canvas.toDataURL(type);
   }
 }
-

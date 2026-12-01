@@ -75,6 +75,19 @@ Die APK darf ausschließlich von folgender Release-Adresse heruntergeladen werde
 - Verträge und Patientendaten werden lokal auf dem Tablet gespeichert. Sie bleiben
   für die Offline-Nutzung verfügbar und werden erst nach ausdrücklichem Monats-Sync
   an die Hauptanwendung übertragen.
+- Über **Admin → DGKP-Stammdaten** lassen sich Telefonnummer und handgezeichnete
+  Materialbestellungs-Unterschrift direkt auf dem Tablet erfassen. Dafür muss das
+  Tablet mit dem Praxis-PC verbunden sein. Die Einstellungen werden dort gespeichert;
+  sie können weiterhin auch in der Desktop-Anwendung geändert werden.
+- Bereits synchronisierte Patienten in der Dashboard-Liste können über das
+  Drei-Punkte-Menü einzeln erneut an den Praxis-PC übertragen werden. Dabei wird
+  der Stammdaten-Assistent nicht erneut geöffnet.
+- Die E-Mail-Adresse ist optional und wird beim Sync in den Patientenstammdaten
+  gespeichert. Bei Hausbesuchen wird das Kilometergeld stets auf den nächsten
+  vollen Euro aufgerundet.
+- Im Patienten-Assistenten kann die SV-Nummer übersprungen werden. Bei Auswahl
+  der ÖGK ist zusätzlich das Gebiet Wien oder NÖ anzugeben; die E-Mail-Eingabe
+  verwendet die Companion-Bildschirmtastatur statt der Android-Systemtastatur.
 - APK-Updates werden höchstens monatlich geprüft. Android verlangt eine Bestätigung
   der Installation. Die App muss als Update über die vorhandene App installiert
   werden; nicht vorher deinstallieren. Android erhält die App-Daten beim Update,

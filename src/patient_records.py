@@ -14,6 +14,11 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from src.config_loader import CONFIG
+from src.patient_archive import (
+    ensure_archive_folder_column,
+    move_archived_patient_folder,
+    restore_moved_patient_folder,
+)
 from src.mobile_connect import MobileServer
 from src.material_orders import (
     MaterialOrderDialog,
@@ -55,6 +60,13 @@ def _patient_folder_path(patient, create=False):
 
     active_root = _configured_path("PATIENT_BASE_DIR", "") or _base_dir()
     archive_root = _configured_path("ARCHIVE_DIR", "")
+    archived_folder = os.path.basename(
+        str(patient.get("archive_folder") or "").strip()
+    )
+    if patient.get("is_archived", 0) and archived_folder and archive_root:
+        archived_path = os.path.join(archive_root, archived_folder)
+        if os.path.isdir(archived_path):
+            return archived_path
     roots = (
         (archive_root, active_root)
         if patient.get("is_archived", 0)
@@ -74,39 +86,20 @@ def _patient_folder_path(patient, create=False):
     return ""
 
 
-def _move_archived_patient_folder(patient):
-    folder_name = f"{patient.get('nachname') or ''} {patient.get('vorname') or ''}".strip()
-    if not folder_name:
-        raise ValueError("Für den Patientenordner fehlen Vor- oder Nachname.")
-
+def _move_archived_patient_folder(
+    patient,
+    if_active_missing=False,
+    source_path="",
+):
     active_root = _configured_path("PATIENT_BASE_DIR", "") or _base_dir()
     archive_root = _configured_path("ARCHIVE_DIR", "")
-    if not archive_root or os.path.normcase(os.path.abspath(archive_root)) == os.path.normcase(
-        os.path.abspath(active_root)
-    ):
-        return None
-
-    source = os.path.join(archive_root, folder_name)
-    destination = os.path.join(active_root, folder_name)
-    if not os.path.isdir(source):
-        return None
-    if os.path.exists(destination):
-        raise FileExistsError(
-            f"Der aktive Patientenordner existiert bereits:\n{destination}"
-        )
-
-    os.makedirs(active_root, exist_ok=True)
-    shutil.move(source, destination)
-    return source, destination
-
-
-def _restore_moved_patient_folder(moved_folder):
-    if not moved_folder:
-        return
-    source, destination = moved_folder
-    if os.path.exists(destination) and not os.path.exists(source):
-        os.makedirs(os.path.dirname(source), exist_ok=True)
-        shutil.move(destination, source)
+    return move_archived_patient_folder(
+        patient,
+        active_root,
+        archive_root,
+        if_active_missing=if_active_missing,
+        source_path=source_path,
+    )
 
 
 def open_patient_records(parent):
@@ -266,6 +259,14 @@ class PatientRecordsWindow(tk.Toplevel):
                     raise sqlite3.OperationalError(
                         "Die Tabelle 'patienten' fehlt in der Datenbank."
                     )
+                columns = {
+                    column["name"]
+                    for column in connection.execute("PRAGMA table_info(patienten)")
+                }
+                if "email" not in columns:
+                    connection.execute(
+                        "ALTER TABLE patienten ADD COLUMN email TEXT DEFAULT ''"
+                    )
                 cursor.execute(
                     """
                     SELECT *
@@ -369,6 +370,9 @@ class PatientRecordsWindow(tk.Toplevel):
                 batch_callback=self._on_companion_batch,
                 db_path=self.database_path,
             )
+            server.set_archive_folder_picker(
+                self._choose_archive_folder_for_companion_sync
+            )
             for port in range(5000, 5010):
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
                     try:
@@ -447,6 +451,28 @@ class PatientRecordsWindow(tk.Toplevel):
         self.companion_status.pack(pady=(0, 10))
         ttk.Button(dialog, text="Schließen", command=dialog.destroy).pack(pady=(0, 16))
 
+    def _choose_archive_folder_for_companion_sync(self, patient):
+        completed = threading.Event()
+        selected = {"path": ""}
+        folder_name = (
+            f"{patient.get('nachname') or ''} {patient.get('vorname') or ''}".strip()
+        )
+
+        def choose_folder():
+            try:
+                selected["path"] = filedialog.askdirectory(
+                    parent=self,
+                    title=f"Archivordner für {folder_name} auswählen",
+                    initialdir=_configured_path("ARCHIVE_DIR", "") or None,
+                )
+            finally:
+                completed.set()
+
+        self.after(0, choose_folder)
+        if not completed.wait(timeout=300):
+            raise TimeoutError("Die Auswahl des Patientenordners wurde nicht abgeschlossen.")
+        return selected["path"]
+
     def _on_companion_batch(self, patients):
         completed = threading.Event()
         result = {"success": False}
@@ -497,6 +523,7 @@ class PatientRecordWindow(tk.Toplevel):
         "vorname": "Vorname",
         "nachname": "Nachname",
         "anrede": "Anrede",
+        "email": "E-Mail",
         "strasse": "Straße",
         "hausnummer": "Hausnummer",
         "adresszusatz": "Adresszusatz",
@@ -512,7 +539,7 @@ class PatientRecordWindow(tk.Toplevel):
     }
 
     FIELD_GROUPS = (
-        ("Person", ("anrede", "vorname", "nachname")),
+        ("Person", ("anrede", "vorname", "nachname", "email")),
         (
             "Adresse",
             ("strasse", "hausnummer", "adresszusatz", "plz", "ort"),
@@ -572,11 +599,30 @@ class PatientRecordWindow(tk.Toplevel):
                 fg=MUTED,
                 bg=PANEL,
             ).pack(side="right")
+        ttk.Button(
+            header,
+            text="Daten bearbeiten",
+            command=self._edit_patient,
+        ).pack(side="right", padx=(8, 0))
 
         self._build_patient_details()
         self._build_activity_lists()
         self._load_material_orders()
         self._load_invoices()
+
+    def _edit_patient(self):
+        PatientEntryDialog(
+            self,
+            self.database_path,
+            self._patient_updated,
+            patient=self.patient,
+        )
+
+    def _patient_updated(self, patient, _is_new):
+        records_window = self.master
+        self.destroy()
+        records_window._load_patients()
+        PatientRecordWindow(records_window, self.database_path, patient)
 
     def _build_patient_details(self):
         details_frame = tk.Frame(self, bg=BACKGROUND)
@@ -958,11 +1004,12 @@ class PatientRecordWindow(tk.Toplevel):
 
 
 class PatientEntryDialog(tk.Toplevel):
-    def __init__(self, parent, database_path, on_created):
+    def __init__(self, parent, database_path, on_created, patient=None):
         super().__init__(parent)
         self.database_path = database_path
         self.on_created = on_created
-        self.title("Neuen Patienten anlegen")
+        self.patient = patient
+        self.title("Patientendaten bearbeiten" if patient else "Neuen Patienten anlegen")
         self.geometry("760x700")
         self.minsize(620, 560)
         self.transient(parent)
@@ -975,6 +1022,7 @@ class PatientEntryDialog(tk.Toplevel):
             "nachname": tk.StringVar(),
             "versicherungsnummer": tk.StringVar(),
             "krankenkasse": tk.StringVar(value="ÖGK"),
+            "email": tk.StringVar(),
             "diagnose": tk.StringVar(),
             "strasse": tk.StringVar(),
             "hausnummer": tk.StringVar(),
@@ -983,10 +1031,19 @@ class PatientEntryDialog(tk.Toplevel):
             "ort": tk.StringVar(),
             "kilometergeld": tk.StringVar(value="0"),
         }
+        if patient:
+            for key, variable in self.fields.items():
+                value = patient.get(key)
+                if value is not None:
+                    variable.set(str(value))
 
         content = ttk.Frame(self, padding=18)
         content.pack(fill="both", expand=True)
-        ttk.Label(content, text="Patientendaten", font=("Segoe UI", 16, "bold")).pack(anchor="w", pady=(0, 12))
+        ttk.Label(
+            content,
+            text="Patientendaten bearbeiten" if patient else "Patientendaten",
+            font=("Segoe UI", 16, "bold"),
+        ).pack(anchor="w", pady=(0, 12))
 
         form_container = ttk.Frame(content)
         form_container.pack(fill="both", expand=True)
@@ -1027,6 +1084,7 @@ class PatientEntryDialog(tk.Toplevel):
                 "Versicherung",
                 (
                     (("Versicherungsnummer", "versicherungsnummer"), ("Krankenkasse", "krankenkasse")),
+                    (("E-Mail", "email"),),
                 ),
             ),
             (
@@ -1073,13 +1131,21 @@ class PatientEntryDialog(tk.Toplevel):
 
         ttk.Label(
             content,
-            text="Nach dem Speichern ordnen Sie dem Patienten eine Stammdaten-Leistung zu.",
+            text=(
+                "Änderungen werden direkt in der Patientenakte gespeichert."
+                if patient
+                else "Nach dem Speichern ordnen Sie dem Patienten eine Stammdaten-Leistung zu."
+            ),
             wraplength=620,
         ).pack(anchor="w", pady=(10, 4))
         buttons = ttk.Frame(content)
         buttons.pack(fill="x", pady=(8, 0))
         ttk.Button(buttons, text="Abbrechen", command=self.destroy).pack(side="right", padx=(8, 0))
-        ttk.Button(buttons, text="Patient speichern", command=self._save).pack(side="right")
+        ttk.Button(
+            buttons,
+            text="Änderungen speichern" if patient else "Patient speichern",
+            command=self._save,
+        ).pack(side="right")
 
     def _save(self):
         data = {key: value.get().strip() for key, value in self.fields.items()}
@@ -1102,15 +1168,76 @@ class PatientEntryDialog(tk.Toplevel):
             )
             return
 
+        if self.patient:
+            try:
+                with sqlite3.connect(self.database_path) as connection:
+                    cursor = connection.execute(
+                        """
+                        UPDATE patienten
+                        SET anrede = ?, vorname = ?, nachname = ?,
+                            versicherungsnummer = ?, krankenkasse = ?, email = ?,
+                            diagnose = ?, strasse = ?, hausnummer = ?,
+                            adresszusatz = ?, plz = ?, ort = ?, kilometergeld = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            data["anrede"],
+                            data["vorname"],
+                            data["nachname"],
+                            data["versicherungsnummer"],
+                            data["krankenkasse"],
+                            data["email"],
+                            data["diagnose"],
+                            data["strasse"],
+                            data["hausnummer"],
+                            data["adresszusatz"],
+                            data["plz"],
+                            data["ort"],
+                            kilometergeld,
+                            self.patient["id"],
+                        ),
+                    )
+                    if cursor.rowcount != 1:
+                        raise sqlite3.DatabaseError(
+                            f"Patient {self.patient['id']} wurde nicht gefunden."
+                        )
+                    connection.row_factory = sqlite3.Row
+                    patient = dict(
+                        connection.execute(
+                            "SELECT * FROM patienten WHERE id = ?",
+                            (self.patient["id"],),
+                        ).fetchone()
+                    )
+            except sqlite3.IntegrityError as error:
+                messagebox.showerror(
+                    "Patientendaten",
+                    f"Die Änderungen verursachen einen doppelten Patienteneintrag:\n{error}",
+                    parent=self,
+                )
+                return
+            except sqlite3.Error as error:
+                logging.exception("Patientendaten konnten nicht aktualisiert werden.")
+                messagebox.showerror(
+                    "Patientendaten",
+                    f"Änderungen konnten nicht gespeichert werden:\n{error}",
+                    parent=self,
+                )
+                return
+
+            self.destroy()
+            self.on_created(patient, False)
+            return
+
         moved_folder = None
         try:
             with sqlite3.connect(self.database_path) as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                ensure_archive_folder_column(connection)
                 existing = None
                 if data["versicherungsnummer"]:
                     existing = connection.execute(
                         """
-                        SELECT id, is_archived, vorname, nachname
+                        SELECT id, is_archived, vorname, nachname, archive_folder
                         FROM patienten
                         WHERE versicherungsnummer = ?
                         ORDER BY CASE WHEN COALESCE(is_archived, 0) = 0 THEN 0 ELSE 1 END, id
@@ -1121,7 +1248,7 @@ class PatientEntryDialog(tk.Toplevel):
                 if not existing:
                     existing = connection.execute(
                         """
-                        SELECT id, is_archived, vorname, nachname
+                        SELECT id, is_archived, vorname, nachname, archive_folder
                         FROM patienten
                         WHERE vorname = ? COLLATE NOCASE
                           AND nachname = ? COLLATE NOCASE
@@ -1133,7 +1260,13 @@ class PatientEntryDialog(tk.Toplevel):
                     ).fetchone()
 
                 if existing:
-                    patient_id, archived, existing_first_name, existing_last_name = existing
+                    (
+                        patient_id,
+                        archived,
+                        existing_first_name,
+                        existing_last_name,
+                        archive_folder,
+                    ) = existing
                     if not archived:
                         messagebox.showwarning(
                             "Patient bereits vorhanden",
@@ -1154,10 +1287,36 @@ class PatientEntryDialog(tk.Toplevel):
                             "vorname": existing_first_name,
                             "nachname": existing_last_name,
                             "is_archived": 1,
+                            "archive_folder": archive_folder,
                         }
                     )
+                    if not moved_folder:
+                        archive_root = _configured_path("ARCHIVE_DIR", "")
+                        selected_folder = filedialog.askdirectory(
+                            parent=self,
+                            title=f"Archivordner für {existing_last_name} {existing_first_name} auswählen",
+                            initialdir=archive_root or None,
+                        )
+                        if not selected_folder:
+                            raise FileNotFoundError(
+                                "Die Reaktivierung wurde abgebrochen, weil kein "
+                                "Patientenordner ausgewählt wurde."
+                            )
+                        moved_folder = _move_archived_patient_folder(
+                            {
+                                "vorname": existing_first_name,
+                                "nachname": existing_last_name,
+                                "is_archived": 1,
+                                "archive_folder": archive_folder,
+                            },
+                            source_path=selected_folder,
+                        )
+                        if not moved_folder:
+                            raise FileNotFoundError(
+                                "Der ausgewählte Patientenordner konnte nicht verschoben werden."
+                            )
                     connection.execute(
-                        "UPDATE patienten SET is_archived = 0 WHERE id = ?",
+                        "UPDATE patienten SET is_archived = 0, archive_folder = '' WHERE id = ?",
                         (patient_id,),
                     )
                     is_new = False
@@ -1166,11 +1325,11 @@ class PatientEntryDialog(tk.Toplevel):
                         """
                         INSERT INTO patienten (
                             anrede, vorname, nachname, versicherungsnummer,
-                            krankenkasse, diagnose, strasse, hausnummer,
+                            krankenkasse, email, diagnose, strasse, hausnummer,
                             adresszusatz, plz, ort, kilometergeld,
-                            last_selected_kurznamen, is_archived
+                            last_selected_kurznamen, is_archived, archive_folder
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '')
                         """,
                         (
                             data["anrede"],
@@ -1178,6 +1337,7 @@ class PatientEntryDialog(tk.Toplevel):
                             data["nachname"],
                             data["versicherungsnummer"],
                             data["krankenkasse"],
+                            data["email"],
                             data["diagnose"],
                             data["strasse"],
                             data["hausnummer"],
@@ -1255,7 +1415,7 @@ class StammdatenAssignmentWindow(tk.Toplevel):
         self.completed = False
 
         self.title("Stammdaten-Leistung zuordnen")
-        self.geometry("760x700")
+        self.geometry("760x800")
         self.minsize(650, 600)
         ttk.Style(self).configure("Assignment.TEntry", font=("Segoe UI", 12))
         self.transient(parent)
@@ -1420,7 +1580,7 @@ class StammdatenAssignmentWindow(tk.Toplevel):
         self.diagnosis_var.set(
             patient.get("diagnose")
             or CONFIG.get("DEFAULT_DIAGNOSE")
-            or "Z71"
+            or ""
         )
         self._clear_fields()
 
