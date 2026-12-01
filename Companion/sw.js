@@ -3,7 +3,7 @@
  * Ermöglicht den Betrieb auf Tablets im Wartezimmer ohne bestehende WLAN-Verbindung zum Haupt-PC.
  */
 
-const CACHE_NAME = 'leprendix-companion-v2.0';
+const CACHE_NAME = 'leprendix-companion-v2.1';
 const STATIC_ASSETS = [
   './',
   './index.html',

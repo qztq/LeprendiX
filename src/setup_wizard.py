@@ -9,7 +9,7 @@ from PIL import ImageTk
 from src.config_loader import CONFIG
 from src.companion_contracts import (
     get_contract_directory,
-    read_contract_files,
+    load_contracts,
     save_contract_files,
 )
 from src.material_orders import validate_material_order_template
@@ -48,7 +48,6 @@ class SetupWizard(tk.Toplevel):
         self.base_path = get_app_directory()
         self.current_version = current_version
         self.current_step = 0
-        self.selected_contract_files = []
         self.material_order_template = ""
         configured_template = self.config_data.get("MATERIAL_ORDER_TEMPLATE", "")
         if configured_template:
@@ -283,6 +282,7 @@ class SetupWizard(tk.Toplevel):
             wraplength=520,
         )
         self.contract_files_label.pack(fill="x", pady=8)
+        self.refresh_contract_files_label()
         tk.Button(
             contract_box,
             text="JSON-Verträge auswählen",
@@ -294,6 +294,34 @@ class SetupWizard(tk.Toplevel):
             padx=12,
             pady=6,
         ).pack(anchor="w")
+
+    def refresh_contract_files_label(self):
+        contract_dir = get_contract_directory(
+            self.config_data.get("COMPANION_CONTRACTS_DIR")
+        )
+        try:
+            contracts = load_contracts(contract_dir)
+        except (OSError, ValueError) as error:
+            self.contract_files_label.config(
+                text=f"Gespeicherte Verträge konnten nicht geladen werden:\n{error}",
+                fg="#e67e22",
+            )
+            return
+
+        if contracts:
+            names = "\n".join(
+                f"{contract['id']}.json — {contract['title']}"
+                for contract in contracts
+            )
+            self.contract_files_label.config(
+                text=f"Gespeicherte Verträge:\n{names}",
+                fg="white",
+            )
+        else:
+            self.contract_files_label.config(
+                text="Noch keine Dateien ausgewählt.",
+                fg="#bdc3c7",
+            )
 
     def create_material_order_template_step(self):
         tk.Label(
@@ -370,14 +398,16 @@ class SetupWizard(tk.Toplevel):
         if not paths:
             return
         try:
-            read_contract_files(paths)
+            contract_dir = get_contract_directory(
+                self.config_data.get("COMPANION_CONTRACTS_DIR")
+            )
+            save_contract_files(paths, contract_dir)
         except (OSError, ValueError) as error:
             messagebox.showerror("Verträge", str(error), parent=self)
             return
 
-        self.selected_contract_files = list(paths)
-        names = "\n".join(os.path.basename(path) for path in self.selected_contract_files)
-        self.contract_files_label.config(text=names, fg="white")
+        self.config_data["COMPANION_CONTRACTS_DIR"] = str(contract_dir)
+        self.refresh_contract_files_label()
 
     def add_text_input(self, label, key, show=None):
         frame = tk.Frame(self.container, bg=COLOR_PRIMARY)
@@ -481,13 +511,6 @@ class SetupWizard(tk.Toplevel):
                     )
                     self.config_data.pop("MATERIAL_ORDER_TEMPLATE", None)
                     self.material_order_template = ""
-
-            if self.selected_contract_files:
-                contract_dir = get_contract_directory(
-                    self.config_data.get("COMPANION_CONTRACTS_DIR")
-                )
-                save_contract_files(self.selected_contract_files, contract_dir)
-                self.config_data["COMPANION_CONTRACTS_DIR"] = str(contract_dir)
 
             self.config_data["DOWNLOAD_COMPANION_APP"] = self.download_companion_var.get()
             self.config_data["MATERIAL_ORDER_SETUP_COMPLETED"] = True
