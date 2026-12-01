@@ -108,8 +108,8 @@ To create a debug APK, set the app version and Android version code manually,
 then prepare and build:
 
 ```powershell
-$versionName = "2.1.4"
-$versionCode = 7
+$versionName = "2.1.5"
+$versionCode = 8
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 .\android\gradlew.bat -p .\android assembleDebug
 ```

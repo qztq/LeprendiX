@@ -742,50 +742,38 @@ class MobileServer:
                             "is_archived": was_archived,
                             "archive_folder": existing_patient[5],
                         },
-                        if_active_missing=False,
-                    )
-                    else:
-                    from src.patient_records import _move_archived_patient_folder
-
-                    moved_folder = _move_archived_patient_folder(
-                        {
-                            "vorname": existing_patient[3],
-                            "nachname": existing_patient[4],
-                            "is_archived": False,
-                            "archive_folder": existing_patient[5],
-                        },
-                        if_active_missing=True,
+                        if_active_missing=not was_archived,
                     )
                     if was_archived and not moved_folder:
-                    if not self.archive_folder_picker:
-                        raise FileNotFoundError(
-                            "Der archivierte Patientenordner wurde nicht gefunden. "
-                            "Bitte wählen Sie den Ordner im Archiv manuell aus."
-                        )
-                    selected_folder = self.archive_folder_picker({
-                        "vorname": existing_patient[3],
-                        "nachname": existing_patient[4],
-                    })
-                    if not selected_folder:
-                        raise FileNotFoundError(
-                            "Die Reaktivierung wurde abgebrochen, weil kein "
-                            "Patientenordner ausgewählt wurde."
-                        )
-                    moved_folder = _move_archived_patient_folder(
-                        {
+                        if not self.archive_folder_picker:
+                            raise FileNotFoundError(
+                                "Der archivierte Patientenordner wurde nicht gefunden. "
+                                "Bitte wählen Sie den Ordner im Archiv manuell aus."
+                            )
+                        selected_folder = self.archive_folder_picker({
                             "vorname": existing_patient[3],
                             "nachname": existing_patient[4],
-                            "is_archived": True,
-                            "archive_folder": existing_patient[5],
-                        },
-                        source_path=selected_folder,
-                    )
-                    if not moved_folder:
-                        raise FileNotFoundError(
-                            "Der ausgewählte Patientenordner ist nicht verfügbar."
+                        })
+                        if not selected_folder:
+                            raise FileNotFoundError(
+                                "Die Reaktivierung wurde abgebrochen, weil kein "
+                                "Patientenordner ausgewählt wurde."
+                            )
+                        moved_folder = _move_archived_patient_folder(
+                            {
+                                "vorname": existing_patient[3],
+                                "nachname": existing_patient[4],
+                                "is_archived": True,
+                                "archive_folder": existing_patient[5],
+                            },
+                            source_path=selected_folder,
                         )
+                        if not moved_folder:
+                            raise FileNotFoundError(
+                                "Der ausgewählte Patientenordner ist nicht verfügbar."
+                            )
                     if moved_folder:
-                    moved_patient_folders.append(moved_folder)
+                        moved_patient_folders.append(moved_folder)
                     cursor.execute(
                         """
                         UPDATE patienten

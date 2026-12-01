@@ -1376,21 +1376,43 @@ body {
 
 .patient-row-actions-toggle::-webkit-details-marker { display: none; }
 
-.patient-row-actions-item {
+.patient-row-actions-menu {
   position: absolute;
   z-index: 20;
   top: 36px;
   right: 0;
+  display: flex;
+  flex-direction: column;
   width: max-content;
   max-width: 240px;
-  padding: 10px 14px;
+  padding: 4px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   background: #fff;
-  color: var(--text-main);
   box-shadow: var(--shadow-md);
+}
+
+.patient-row-actions-item {
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
   text-align: left;
   cursor: pointer;
+}
+
+.patient-row-actions-item.danger {
+  color: var(--danger);
+}
+
+.patient-row-actions-item:hover {
+  background: #f1f5f9;
+}
+
+.patient-row-actions-item.danger:hover {
+  background: var(--danger-light);
 }
 
 .patient-row-actions-item:disabled {

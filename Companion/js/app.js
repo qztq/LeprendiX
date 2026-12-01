@@ -693,13 +693,16 @@ class CompanionApp {
             <td>${badge}</td>
           `;
           const actionsCell = document.createElement('td');
+          const menu = document.createElement('details');
+          menu.className = 'patient-row-actions';
+          const menuToggle = document.createElement('summary');
+          menuToggle.className = 'patient-row-actions-toggle';
+          menuToggle.textContent = '⋮';
+          menuToggle.setAttribute('aria-label', 'Patientenaktionen');
+          const menuContent = document.createElement('div');
+          menuContent.className = 'patient-row-actions-menu';
+
           if (r.synced) {
-            const menu = document.createElement('details');
-            menu.className = 'patient-row-actions';
-            const menuToggle = document.createElement('summary');
-            menuToggle.className = 'patient-row-actions-toggle';
-            menuToggle.textContent = '⋮';
-            menuToggle.setAttribute('aria-label', 'Patientenaktionen');
             const menuItem = document.createElement('button');
             menuItem.type = 'button';
             menuItem.className = 'patient-row-actions-item';
@@ -709,9 +712,20 @@ class CompanionApp {
               menu.open = false;
               await this.resyncRecord(r.id);
             });
-            menu.append(menuToggle, menuItem);
-            actionsCell.appendChild(menu);
+            menuContent.appendChild(menuItem);
           }
+          const deleteItem = document.createElement('button');
+          deleteItem.type = 'button';
+          deleteItem.className = 'patient-row-actions-item danger';
+          deleteItem.textContent = 'Person löschen';
+          deleteItem.disabled = this.resyncingRecords.has(r.id);
+          deleteItem.addEventListener('click', async () => {
+            menu.open = false;
+            await this.deleteRecord(r.id);
+          });
+          menuContent.appendChild(deleteItem);
+          menu.append(menuToggle, menuContent);
+          actionsCell.appendChild(menu);
           tr.appendChild(actionsCell);
           tbody.appendChild(tr);
         });
@@ -805,6 +819,27 @@ class CompanionApp {
       this.resyncingRecords.delete(recordId);
       this.updateDashboardStats();
     }
+  }
+
+  async deleteRecord(recordId) {
+    const record = this.localRecords.find(item => item.id === recordId);
+    if (!record || this.resyncingRecords.has(recordId)) return;
+
+    const patientName = `${record.patient.vorname || ''} ${record.patient.nachname || ''}`.trim();
+    const accepted = await this.showAppDialog(
+      'Person vom Tablet löschen?',
+      `${patientName} wird aus der Companion-App auf diesem Tablet entfernt. Bereits synchronisierte Daten auf dem Praxis-PC bleiben bestehen.`,
+      {
+        showCancel: true,
+        acceptLabel: 'Vom Tablet löschen',
+        variant: 'error'
+      }
+    );
+    if (!accepted) return;
+
+    this.localRecords = this.localRecords.filter(item => item.id !== recordId);
+    this.savePersistedState();
+    this.updateDashboardStats();
   }
 
   // --- Punkt 4: Titel zur Anrede dazu (z. B. "Herr Dr.") ---
