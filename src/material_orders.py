@@ -1,4 +1,7 @@
 import datetime
+import base64
+import binascii
+from io import BytesIO
 import json
 import os
 import re
@@ -42,6 +45,10 @@ def _load_dgkp_settings():
     }
 
 
+def load_dgkp_settings():
+    return _load_dgkp_settings()
+
+
 def _save_dgkp_settings(phone, signature):
     settings = {"phone": phone.strip(), "signature": signature}
     path = _settings_path()
@@ -49,6 +56,42 @@ def _save_dgkp_settings(phone, signature):
     with open(temporary_path, "w", encoding="utf-8") as settings_file:
         json.dump(settings, settings_file, ensure_ascii=False, indent=2)
     os.replace(temporary_path, path)
+
+
+def save_dgkp_settings_from_data_url(phone, signature_data_url):
+    phone = phone.strip()
+    if not phone:
+        raise ValueError("Bitte geben Sie die DGKP-Telefonnummer an.")
+    if len(phone) > 50:
+        raise ValueError("Die DGKP-Telefonnummer darf höchstens 50 Zeichen enthalten.")
+    if not isinstance(signature_data_url, str) or not signature_data_url.startswith(
+        "data:image/png;base64,"
+    ):
+        raise ValueError("Bitte übertragen Sie eine gültige PNG-Unterschrift.")
+
+    encoded_signature = signature_data_url.removeprefix("data:image/png;base64,")
+    try:
+        signature_bytes = base64.b64decode(encoded_signature, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("Die übertragene Unterschrift ist ungültig.") from error
+    if not signature_bytes or len(signature_bytes) > 5 * 1024 * 1024:
+        raise ValueError("Die Unterschrift muss kleiner als 5 MB sein.")
+
+    try:
+        with Image.open(BytesIO(signature_bytes)) as signature_image:
+            if signature_image.format != "PNG" or signature_image.width * signature_image.height > 10_000_000:
+                raise ValueError("Die übertragene Unterschrift ist kein gültiges PNG-Bild.")
+            signature_image.verify()
+    except (OSError, ValueError) as error:
+        raise ValueError("Die übertragene Unterschrift ist kein gültiges PNG-Bild.") from error
+
+    signature_path = os.path.join(_app_data_dir(), "dgkp_signature.png")
+    temporary_path = f"{signature_path}.tmp"
+    with open(temporary_path, "wb") as signature_file:
+        signature_file.write(signature_bytes)
+    os.replace(temporary_path, signature_path)
+    _save_dgkp_settings(phone, signature_path)
+    return {"phone": phone, "signature": signature_path}
 
 
 def validate_material_order_template(template_path):
@@ -94,6 +137,7 @@ def ensure_material_orders_table(database_path):
                 prescription_date TEXT NOT NULL,
                 insurance TEXT NOT NULL,
                 insurance_other TEXT NOT NULL DEFAULT '',
+                insurance_region TEXT NOT NULL DEFAULT '',
                 patient_vsnr TEXT NOT NULL DEFAULT '',
                 patient_first_name TEXT NOT NULL,
                 patient_last_name TEXT NOT NULL,
@@ -116,6 +160,14 @@ def ensure_material_orders_table(database_path):
             )
             """
         )
+        columns = {
+            column[1]
+            for column in connection.execute("PRAGMA table_info(material_orders)")
+        }
+        if "insurance_region" not in columns:
+            connection.execute(
+                "ALTER TABLE material_orders ADD COLUMN insurance_region TEXT NOT NULL DEFAULT ''"
+            )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_material_orders_patient_created "
             "ON material_orders(patient_id, created_at DESC, id DESC)"
@@ -392,9 +444,20 @@ class MaterialOrderDialog(tk.Toplevel):
             command=self._edit_settings,
         ).pack(side="right")
 
+        patient_insurance = str(self.patient.get("krankenkasse") or "")
         self.insurance_var = tk.StringVar(
-            value=self._normalized_insurance(self.patient.get("krankenkasse"))
+            value=self._normalized_insurance(patient_insurance)
         )
+        patient_insurance_normalized = patient_insurance.casefold()
+        patient_region = (
+            "Wien"
+            if "wien" in patient_insurance_normalized
+            else "NÖ"
+            if "nö" in patient_insurance_normalized
+            or "niederösterreich" in patient_insurance_normalized
+            else "Bitte auswählen"
+        )
+        self.insurance_region_var = tk.StringVar(value=patient_region)
         self.insurance_other_var = tk.StringVar(
             value=""
             if self.insurance_var.get() != "Andere"
@@ -464,10 +527,18 @@ class MaterialOrderDialog(tk.Toplevel):
             "<Configure>",
             lambda event: form_canvas.itemconfigure(form_window, width=event.width),
         )
-        self._field_row(form, 0, "Versicherungsträger", [
+        insurance_widgets = self._field_row(form, 0, "Versicherungsträger", [
             ("Krankenkasse", self.insurance_var, 16, self.INSURANCE_OPTIONS),
+            ("ÖGK-Gebiet", self.insurance_region_var, 16, ("Bitte auswählen", "NÖ", "Wien")),
             ("Sonstige Kasse", self.insurance_other_var, 24, None),
         ])
+        self.insurance_combo = insurance_widgets[0]
+        self.insurance_region_combo = insurance_widgets[1]
+        self.insurance_combo.bind(
+            "<<ComboboxSelected>>",
+            self._update_insurance_region_state,
+        )
+        self._update_insurance_region_state()
         self._field_row(form, 1, "Patient", [
             ("VSNR", self.patient_vsnr_var, 18, None),
             ("Nachname", self.patient_last_name_var, 20, None),
@@ -531,19 +602,56 @@ class MaterialOrderDialog(tk.Toplevel):
             relief="sunken",
         )
         self.products_text.grid(row=8, column=0, columnspan=4, sticky="ew")
+        self.products_context_menu = tk.Menu(self, tearoff=False)
+        self.products_context_menu.add_command(
+            label="Einfügen",
+            command=self._paste_products_from_clipboard,
+        )
+        self.products_text.bind("<Button-3>", self._show_products_context_menu)
 
         previous = self._get_previous_products()
         tk.Label(
             form,
-            text=f"Letzte Bestellung (nur als Hinweis): {previous or 'Noch keine Bestellung'}",
+            text="Letzte Bestellung (nur als Hinweis; Text markieren und rechtsklicken zum Kopieren)",
             font=("Segoe UI", 10),
             fg="#555555",
             bg="#f0f0f0",
             justify="left",
-            wraplength=720,
-        ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(4, 8))
+        ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(4, 2))
+        previous_frame = tk.Frame(form, bg="#f0f0f0")
+        previous_frame.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(0, 8))
+        previous_frame.columnconfigure(0, weight=1)
+        self.previous_products_text = tk.Text(
+            previous_frame,
+            height=4,
+            wrap="word",
+            font=("Segoe UI", 10),
+            bg="#f0f0f0",
+            fg="#555555",
+            relief="sunken",
+            borderwidth=1,
+            padx=4,
+            pady=3,
+        )
+        self.previous_products_text.insert(
+            "1.0",
+            previous or "Noch keine Bestellung",
+        )
+        self.previous_products_text.grid(row=0, column=0, sticky="ew")
+        self.previous_products_text.bind("<KeyPress>", self._handle_previous_products_key)
+        self.previous_products_text.bind("<<Paste>>", lambda _event: "break")
+        self.previous_products_text.bind("<<Cut>>", lambda _event: "break")
+        self.previous_products_menu = tk.Menu(self, tearoff=False)
+        self.previous_products_menu.add_command(
+            label="Kopieren",
+            command=self._copy_previous_products_selection,
+        )
+        self.previous_products_text.bind(
+            "<Button-3>",
+            self._show_previous_products_menu,
+        )
 
-        self._field_row(form, 10, "Verordnungsdatum", [
+        self._field_row(form, 11, "Verordnungsdatum", [
             ("Datum (TT.MM.JJJJ)", self.prescription_date_var, 16, None),
         ])
         self.phone_label = tk.Label(
@@ -553,14 +661,14 @@ class MaterialOrderDialog(tk.Toplevel):
             fg="#000000",
             bg="#f0f0f0",
         )
-        self.phone_label.grid(row=11, column=0, columnspan=4, sticky="w", pady=(6, 2))
+        self.phone_label.grid(row=12, column=0, columnspan=4, sticky="w", pady=(6, 2))
         tk.Label(
             form,
             text="Die Strichcode-Seite wird automatisch aus dem 50-seitigen Formularsatz gewählt.",
             font=("Segoe UI", 10),
             fg="#555555",
             bg="#f0f0f0",
-        ).grid(row=12, column=0, columnspan=4, sticky="w", pady=(2, 8))
+        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(2, 8))
 
         button_frame = tk.Frame(main, bg="#f0f0f0")
         button_frame.pack(fill="x", pady=(8, 0))
@@ -581,6 +689,7 @@ class MaterialOrderDialog(tk.Toplevel):
         ).grid(row=row, column=0, sticky="nw", padx=(0, 10), pady=4)
         fields_frame = tk.Frame(parent, bg="#f0f0f0")
         fields_frame.grid(row=row, column=1, columnspan=3, sticky="ew", pady=4)
+        widgets = []
         for label, variable, width, values in fields:
             item = tk.Frame(fields_frame, bg="#f0f0f0")
             item.pack(side="left", fill="x", expand=True, padx=(0, 7))
@@ -608,18 +717,30 @@ class MaterialOrderDialog(tk.Toplevel):
                     width=width,
                 )
             widget.pack(fill="x", ipady=4)
+            widgets.append(widget)
+        return widgets
 
     @staticmethod
     def _normalized_insurance(value):
         value = str(value or "").strip()
         normalized = value.casefold()
-        if normalized in {"ögk", "oegk"} or "gesundheitskasse" in normalized:
+        if (
+            normalized.startswith(("ögk", "oegk"))
+            or "gesundheitskasse" in normalized
+        ):
             return "ÖGK"
         if normalized == "svs" or "sozialversicherung der selbständigen" in normalized:
             return "SVS"
         if normalized == "bvaeb" or "versicherungsanstalt öffentlich bediensteter" in normalized:
             return "BVAEB"
         return "Andere" if value else "ÖGK"
+
+    def _update_insurance_region_state(self, _event=None):
+        if self.insurance_var.get() == "ÖGK":
+            self.insurance_region_combo.configure(state="readonly")
+        else:
+            self.insurance_region_var.set("")
+            self.insurance_region_combo.configure(state="disabled")
 
     def _toggle_insured_fields(self):
         if self.different_insured_var.get():
@@ -640,6 +761,57 @@ class MaterialOrderDialog(tk.Toplevel):
                 (self.patient["id"],),
             ).fetchone()
         return row[0] if row else ""
+
+    def _handle_previous_products_key(self, event):
+        if event.state & 0x4 and event.keysym.lower() == "a":
+            self.previous_products_text.tag_add("sel", "1.0", "end-1c")
+            return "break"
+        if event.state & 0x4 and event.keysym.lower() == "c":
+            return None
+        return "break"
+
+    def _show_previous_products_menu(self, event):
+        has_selection = bool(self.previous_products_text.tag_ranges("sel"))
+        self.previous_products_menu.entryconfigure(
+            "Kopieren",
+            state="normal" if has_selection else "disabled",
+        )
+        self.previous_products_menu.tk_popup(event.x_root, event.y_root)
+        self.previous_products_menu.grab_release()
+        return "break"
+
+    def _copy_previous_products_selection(self):
+        selection = self.previous_products_text.tag_ranges("sel")
+        if not selection:
+            return
+        selected_text = self.previous_products_text.get(selection[0], selection[1])
+        self.clipboard_clear()
+        self.clipboard_append(selected_text)
+
+    def _show_products_context_menu(self, event):
+        self.products_text.focus_set()
+        clicked_index = self.products_text.index(f"@{event.x},{event.y}")
+        selection = self.products_text.tag_ranges("sel")
+        if not selection or not (
+            self.products_text.compare(clicked_index, ">=", selection[0])
+            and self.products_text.compare(clicked_index, "<", selection[1])
+        ):
+            self.products_text.tag_remove("sel", "1.0", "end")
+            self.products_text.mark_set("insert", clicked_index)
+        self.products_context_menu.tk_popup(event.x_root, event.y_root)
+        self.products_context_menu.grab_release()
+        return "break"
+
+    def _paste_products_from_clipboard(self):
+        try:
+            clipboard_text = self.clipboard_get()
+        except tk.TclError:
+            return
+
+        selection = self.products_text.tag_ranges("sel")
+        if selection:
+            self.products_text.delete(selection[0], selection[1])
+        self.products_text.insert("insert", clipboard_text)
 
     def _edit_settings(self):
         dialog = DgkpSettingsDialog(self)
@@ -664,6 +836,12 @@ class MaterialOrderDialog(tk.Toplevel):
             raise ValueError("Vor- und Nachname des Patienten müssen angegeben sein.")
         if self.insurance_var.get() == "Andere" and not self.insurance_other_var.get().strip():
             raise ValueError("Bitte geben Sie den sonstigen Versicherungsträger an.")
+        insurance_region = self.insurance_region_var.get()
+        if self.insurance_var.get() == "ÖGK":
+            if insurance_region not in {"NÖ", "Wien"}:
+                raise ValueError("Bitte wählen Sie für die ÖGK NÖ oder Wien aus.")
+        else:
+            insurance_region = ""
         if self.different_insured_var.get() and not (
             self.insured_last_name_var.get().strip()
             and self.insured_first_name_var.get().strip()
@@ -687,6 +865,7 @@ class MaterialOrderDialog(tk.Toplevel):
             "prescription_date": prescription_date,
             "insurance": self.insurance_var.get(),
             "insurance_other": self.insurance_other_var.get().strip(),
+            "insurance_region": insurance_region,
             "patient_vsnr": self.patient_vsnr_var.get().strip(),
             "patient_first_name": self.patient_first_name_var.get().strip(),
             "patient_last_name": self.patient_last_name_var.get().strip(),
@@ -723,6 +902,7 @@ class MaterialOrderDialog(tk.Toplevel):
         self.destroy()
 
     def _create_order_pdf(self, order):
+        ensure_material_orders_table(self.database_path)
         os.makedirs(self.output_dir, exist_ok=True)
         temporary_path = ""
         final_path = ""
@@ -776,12 +956,13 @@ class MaterialOrderDialog(tk.Toplevel):
                     """
                     INSERT INTO material_orders (
                         patient_id, created_at, prescription_date, insurance, insurance_other,
+                        insurance_region,
                         patient_vsnr, patient_first_name, patient_last_name, patient_postal_code,
                         patient_city, patient_street, insured_vsnr, insured_first_name,
                         insured_last_name, cost_exempt, prescription_fee_exempt, diagnosis,
                         products, follow_up, dgkp_phone, template_page, form_number, pdf_path
                     ) VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -790,6 +971,7 @@ class MaterialOrderDialog(tk.Toplevel):
                         order["prescription_date"],
                         order["insurance"],
                         order["insurance_other"],
+                        order["insurance_region"],
                         order["patient_vsnr"],
                         order["patient_first_name"],
                         order["patient_last_name"],
@@ -810,9 +992,24 @@ class MaterialOrderDialog(tk.Toplevel):
                         final_path,
                     ),
                 )
+                if order["insurance"] == "ÖGK":
+                    patient_insurance = f"ÖGK {order['insurance_region']}"
+                elif order["insurance"] == "Andere":
+                    patient_insurance = order["insurance_other"]
+                else:
+                    patient_insurance = order["insurance"]
+                cursor = connection.execute(
+                    "UPDATE patienten SET krankenkasse = ? WHERE id = ?",
+                    (patient_insurance, self.patient["id"]),
+                )
+                if cursor.rowcount != 1:
+                    raise RuntimeError(
+                        "Die Krankenkasse konnte nicht in den Patientenstammdaten gespeichert werden."
+                    )
                 os.replace(temporary_path, final_path)
                 connection.commit()
                 committed = True
+                self.patient["krankenkasse"] = patient_insurance
         finally:
             if not committed:
                 for path in (temporary_path, final_path):
@@ -863,6 +1060,8 @@ class MaterialOrderDialog(tk.Toplevel):
             "Andere": 403.6,
         }.get(order["insurance"], 403.6)
         check(insurance_index, 79.0, True)
+        if order["insurance"] == "ÖGK":
+            write((226.5, 87.0, 262.0, 102.0), order["insurance_region"], size=7)
         if order["insurance"] == "Andere":
             write((451.7, 74.0, 536.0, 92.8), order["insurance_other"], size=8)
 

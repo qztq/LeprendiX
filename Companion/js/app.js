@@ -25,12 +25,15 @@ class CompanionApp {
       vsnrNummer: '',       // 4-stellig
       vsnrGeburtsdatum: '', // 6-stellig TTMMJJ
       vsnrFull: '',
+      vsnrSkipped: false,
       strasse: '',
       hausnummer: '',
       adresszusatz: '',
       plz: '',
       ort: '',
-      krankenkasse: ''
+      krankenkasse: '',
+      krankenkasseRegion: '',
+      email: ''
     };
 
     // Verbindungsdaten zu LeprendiX mobile_connect.py
@@ -52,6 +55,7 @@ class CompanionApp {
 
     // Lokaler Speicher für Offline-Patientendatensätze
     this.localRecords = [];
+    this.resyncingRecords = new Set();
     this.activeLogFilter = 'all';
 
     // Module & Helfer
@@ -59,6 +63,7 @@ class CompanionApp {
     this.contractSyncRetryAt = 0;
     this.appVersion = '';
     this.signaturePad = null;
+    this.dgkpSignaturePad = null;
     this.activeNumpadTarget = 'vsnrNummer';
 
     // Integrierte Bildschirmtastatur (Punkt 1)
@@ -79,6 +84,7 @@ class CompanionApp {
     this.parseUrlParams();
     await this.contracts.init();
     this.initSignaturePad();
+    this.initDgkpSignaturePad();
     this.setupEventListeners();
     this.setupFirstRunWizard();
     this.setupCustomKeyboard();
@@ -202,6 +208,20 @@ class CompanionApp {
         onEnd: () => {
           this.validateCurrentStep();
           this.updateSignatureBadge();
+        }
+      });
+    }
+  }
+
+  initDgkpSignaturePad() {
+    const canvas = document.getElementById('adminDgkpSignatureCanvas');
+    if (canvas) {
+      this.dgkpSignaturePad = new SignaturePad(canvas, {
+        strokeStyle: '#1e293b',
+        lineWidth: 4,
+        onEnd: () => {
+          const status = document.getElementById('adminDgkpSettingsStatus');
+          if (status) status.textContent = 'Unterschrift geändert. Bitte speichern.';
         }
       });
     }
@@ -656,7 +676,7 @@ class CompanionApp {
     if (tbody) {
       tbody.innerHTML = '';
       if (totalCount === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Noch keine Patienten erfasst. Tippen Sie auf "Neuen Patienten erfassen".</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Noch keine Patienten erfasst. Tippen Sie auf "Neuen Patienten erfassen".</td></tr>';
       } else {
         const recent = this.localRecords.slice(-5).reverse();
         recent.forEach(r => {
@@ -672,9 +692,118 @@ class CompanionApp {
             <td>${p.plz} ${p.ort}</td>
             <td>${badge}</td>
           `;
+          const actionsCell = document.createElement('td');
+          if (r.synced) {
+            const menu = document.createElement('details');
+            menu.className = 'patient-row-actions';
+            const menuToggle = document.createElement('summary');
+            menuToggle.className = 'patient-row-actions-toggle';
+            menuToggle.textContent = '⋮';
+            menuToggle.setAttribute('aria-label', 'Patientenaktionen');
+            const menuItem = document.createElement('button');
+            menuItem.type = 'button';
+            menuItem.className = 'patient-row-actions-item';
+            menuItem.textContent = 'Erneut synchronisieren';
+            menuItem.disabled = this.resyncingRecords.has(r.id);
+            menuItem.addEventListener('click', async () => {
+              menu.open = false;
+              await this.resyncRecord(r.id);
+            });
+            menu.append(menuToggle, menuItem);
+            actionsCell.appendChild(menu);
+          }
+          tr.appendChild(actionsCell);
           tbody.appendChild(tr);
         });
       }
+    }
+  }
+
+  async resyncRecord(recordId) {
+    const record = this.localRecords.find(item => item.id === recordId);
+    if (!record || !record.synced || this.resyncingRecords.has(recordId)) return;
+
+    const patientName = `${record.patient.vorname || ''} ${record.patient.nachname || ''}`.trim();
+    const accepted = await this.showAppDialog(
+      'Patient erneut synchronisieren?',
+      `${patientName} wird erneut an LeprendiX auf dem Praxis-PC übertragen. Der Stammdaten-Assistent wird dabei nicht erneut geöffnet.`,
+      {
+        showCancel: true,
+        acceptLabel: 'Erneut synchronisieren',
+        variant: 'info'
+      }
+    );
+    if (!accepted) return;
+
+    this.resyncingRecords.add(recordId);
+    this.updateDashboardStats();
+    const progressModal = document.getElementById('syncProgressModal');
+    const barFill = document.getElementById('progressBarFill');
+    const percentText = document.getElementById('progressPercentText');
+    const actionText = document.getElementById('progressCurrentAction');
+    if (progressModal) progressModal.classList.remove('hidden');
+    if (barFill) barFill.style.width = '10%';
+    if (percentText) percentText.textContent = '10%';
+    if (actionText) actionText.textContent = 'Prüfe WLAN-Verbindung zu LeprendiX...';
+
+    try {
+      if (!await this.checkConnection()) {
+        throw new Error('LeprendiX ist nicht erreichbar. Bitte stellen Sie sicher, dass das Programm läuft.');
+      }
+
+      if (barFill) barFill.style.width = '60%';
+      if (percentText) percentText.textContent = '60%';
+      if (actionText) actionText.textContent = `${patientName} wird erneut synchronisiert...`;
+
+      const response = await fetch(`${this.getServerBaseUrl()}/sync_batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: this.connection.token,
+          resync: true,
+          records: [{
+            id: record.id,
+            patient: {
+              ...record.patient,
+              kilometergeld: record.patient.is_hausbesuch
+                ? this.roundUpKilometergeld(record.patient.kilometergeld)
+                : (record.patient.kilometergeld || 0.0),
+              is_hausbesuch: !!record.patient.is_hausbesuch
+            }
+          }]
+        })
+      });
+      const result = await response.json();
+      if (!response.ok || result.status !== 'success') {
+        throw new Error(result.message || `Server meldet Fehler ${response.status}`);
+      }
+      if (!Array.isArray(result.synced_ids) || !result.synced_ids.includes(record.id)) {
+        throw new Error('LeprendiX hat die erneute Synchronisierung nicht bestätigt.');
+      }
+
+      record.synced = true;
+      record.syncedAt = new Date().toISOString();
+      this.savePersistedState();
+      if (barFill) barFill.style.width = '100%';
+      if (percentText) percentText.textContent = '100%';
+      if (actionText) actionText.textContent = 'Erneut synchronisiert!';
+      if (progressModal) progressModal.classList.add('hidden');
+      this.updateDashboardStats();
+      await this.showAppDialog(
+        'Synchronisierung abgeschlossen',
+        `${patientName} wurde erneut an LeprendiX übertragen.`,
+        { variant: 'success' }
+      );
+    } catch (error) {
+      if (progressModal) progressModal.classList.add('hidden');
+      await this.showAppDialog(
+        'Synchronisierung fehlgeschlagen',
+        error.message,
+        { variant: 'error' }
+      );
+    } finally {
+      this.resyncingRecords.delete(recordId);
+      this.updateDashboardStats();
     }
   }
 
@@ -950,6 +1079,8 @@ class CompanionApp {
       const fullAddress = `${p.strasse} ${p.hausnummer}, ${p.plz} ${p.ort}`;
       const defaultKm = (p.kilometergeld !== undefined && p.kilometergeld !== null) ? p.kilometergeld : '0.00';
       const isHausbesuch = (p.is_hausbesuch !== undefined) ? p.is_hausbesuch : false;
+      const displayedKm = isHausbesuch ? this.roundUpKilometergeld(defaultKm) : Number(defaultKm) || 0;
+      if (isHausbesuch) p.kilometergeld = displayedKm;
 
       card.innerHTML = `
         <div class="sync-patient-header">
@@ -984,7 +1115,7 @@ class CompanionApp {
           <!-- Kilometergeld Betrag (Punkt 2) -->
           <div class="km-geld-input-box">
             <label for="kmInput_${idx}">Kilometergeld (€):</label>
-            <input type="number" step="0.01" min="0" id="kmInput_${idx}" class="input-touch" style="height: 40px; font-size: 15px;" value="${parseFloat(defaultKm).toFixed(2)}" ${!isHausbesuch ? 'disabled' : ''}>
+            <input type="number" step="1" min="0" id="kmInput_${idx}" class="input-touch" style="height: 40px; font-size: 15px;" value="${displayedKm}" ${!isHausbesuch ? 'disabled' : ''}>
           </div>
         </div>
       `;
@@ -1008,8 +1139,8 @@ class CompanionApp {
           if (nextActive) {
             // Vorschlag berechnen falls vorhanden
             const suggested = distPill.dataset.suggested;
-            if (suggested) kmInput.value = suggested;
-            kmInput.focus();
+            if (suggested) kmInput.value = this.roundUpKilometergeld(suggested);
+            else kmInput.value = this.roundUpKilometergeld(kmInput.value);
           } else {
             kmInput.value = '0.00';
           }
@@ -1023,6 +1154,13 @@ class CompanionApp {
           p.kilometergeld = parseFloat(e.target.value || 0);
           this.savePersistedState();
         };
+        kmInput.onblur = (e) => {
+          if (p.is_hausbesuch) {
+            p.kilometergeld = this.roundUpKilometergeld(e.target.value);
+            e.target.value = String(p.kilometergeld);
+            this.savePersistedState();
+          }
+        };
       }
 
       reviewList.appendChild(card);
@@ -1030,6 +1168,7 @@ class CompanionApp {
       // Asynchron Distanz abrufen via mobile_connect.py /calculate_distance
       this.fetchDistanceForPatient(fullAddress, idx);
     }
+    this.savePersistedState();
   }
 
   async fetchDistanceForPatient(address, idx) {
@@ -1047,7 +1186,9 @@ class CompanionApp {
           const data = await res.json();
           if (data.status === 'ok' && data.distance_km > 0) {
             pill.innerHTML = `ca. <strong>${data.distance_km} km</strong> (Hin- & Rückfahrt ca. ${(data.distance_km * 2).toFixed(1)} km)`;
-            pill.dataset.suggested = (data.suggested_km_geld || (data.distance_km * 2)).toFixed(2);
+            pill.dataset.suggested = String(
+              this.roundUpKilometergeld(data.suggested_km_geld || (data.distance_km * 2))
+            );
             return;
           }
         }
@@ -1058,6 +1199,11 @@ class CompanionApp {
 
     pill.innerHTML = `Ordination Wiener Neudorf`;
     pill.dataset.suggested = '0.00';
+  }
+
+  roundUpKilometergeld(value) {
+    const amount = Number.parseFloat(value);
+    return Number.isFinite(amount) ? Math.ceil(Math.max(0, amount)) : 0;
   }
 
   // --- Punkt 3: Ladebalken & Senden der Daten ---
@@ -1097,7 +1243,9 @@ class CompanionApp {
           patient: {
             ...r.patient,
             anrede: r.patient.anrede, // Beinhaltet Titel (Punkt 4)
-            kilometergeld: r.patient.kilometergeld || 0.0,
+            kilometergeld: r.patient.is_hausbesuch
+              ? this.roundUpKilometergeld(r.patient.kilometergeld)
+              : (r.patient.kilometergeld || 0.0),
             is_hausbesuch: !!r.patient.is_hausbesuch
           },
           contracts: r.contracts,
@@ -1321,6 +1469,8 @@ class CompanionApp {
   validateCurrentStep() {
     const btnNext = document.getElementById('btnStepNext');
     if (!btnNext) return;
+    const emailValue = this.formData.email.trim();
+    const emailIsValid = !emailValue || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue);
 
     let isValid = false;
     switch (this.currentStep) {
@@ -1331,14 +1481,17 @@ class CompanionApp {
         isValid = this.formData.vorname.trim().length > 0 && this.formData.nachname.trim().length > 0;
         break;
       case 3:
-        isValid = (this.formData.vsnrNummer.length === 4 && this.formData.vsnrGeburtsdatum.length === 6);
+        isValid = this.formData.vsnrSkipped ||
+                  (this.formData.vsnrNummer.length === 4 && this.formData.vsnrGeburtsdatum.length === 6);
         break;
       case 4:
         isValid = this.formData.strasse.trim().length > 0 &&
                   this.formData.hausnummer.trim().length > 0 &&
                   this.formData.plz.trim().length >= 4 &&
                   this.formData.ort.trim().length > 0 &&
-                  this.formData.krankenkasse.trim().length > 0;
+                  this.formData.krankenkasse.trim().length > 0 &&
+                  (this.formData.krankenkasse !== 'ÖGK' || !!this.formData.krankenkasseRegion) &&
+                  emailIsValid;
         break;
       case 5:
         const contractsConsent = this.contracts.areAllRequiredConsented();
@@ -1362,6 +1515,13 @@ class CompanionApp {
       this.closeKeyboard();
       this.renderStep(this.currentStep + 1);
     }
+  }
+
+  getSelectedKrankenkasse() {
+    if (this.formData.krankenkasse === 'ÖGK' && this.formData.krankenkasseRegion) {
+      return `ÖGK ${this.formData.krankenkasseRegion}`;
+    }
+    return this.formData.krankenkasse;
   }
 
   goToPrevStep() {
@@ -1539,7 +1699,11 @@ class CompanionApp {
           </div>
           <div class="contract-print-field">
             <span class="field-label">Krankenkasse:</span>
-            <span class="field-value">${this.formData.krankenkasse || '—'}</span>
+            <span class="field-value">${this.escapeHtml(this.getSelectedKrankenkasse() || '—')}</span>
+          </div>
+          <div class="contract-print-field">
+            <span class="field-label">E-Mail:</span>
+            <span class="field-value">${this.escapeHtml(this.formData.email || '—')}</span>
           </div>
         </div>
 
@@ -1570,7 +1734,10 @@ class CompanionApp {
 
   async submitPatientData() {
     const signatureDataUrl = this.signaturePad ? this.signaturePad.toDataURL() : null;
-    const signedPackage = this.contracts.generateSignedSummary(this.formData, signatureDataUrl);
+    const signedPackage = this.contracts.generateSignedSummary({
+      ...this.formData,
+      krankenkasse: this.getSelectedKrankenkasse()
+    }, signatureDataUrl);
 
     const formattedAnrede = this.getFormattedAnredeWithTitles();
     const fullSvnr = this.formData.vsnrFull || `${this.formData.vsnrNummer}${this.formData.vsnrGeburtsdatum}`;
@@ -1588,9 +1755,10 @@ class CompanionApp {
         vorname: this.formData.vorname,
         nachname: this.formData.nachname,
         vsnr: fullSvnr,
-        krankenkasse: this.formData.krankenkasse,
+        krankenkasse: this.getSelectedKrankenkasse(),
         plz: this.formData.plz,
         ort: this.formData.ort,
+        email: this.formData.email,
         strasse: this.formData.strasse,
         hausnummer: this.formData.hausnummer,
         adresszusatz: this.formData.adresszusatz,
@@ -1654,17 +1822,22 @@ class CompanionApp {
       vsnrNummer: '',
       vsnrGeburtsdatum: '',
       vsnrFull: '',
+      vsnrSkipped: false,
       strasse: '',
       hausnummer: '',
       adresszusatz: '',
       plz: '',
       ort: '',
-      krankenkasse: ''
+      krankenkasse: '',
+      krankenkasseRegion: '',
+      email: ''
     };
 
     if (this.signaturePad) this.signaturePad.clear();
 
     document.querySelectorAll('.input-resetable').forEach(input => input.value = '');
+    const oegkRegionGroup = document.getElementById('oegkRegionGroup');
+    if (oegkRegionGroup) oegkRegionGroup.classList.add('hidden');
     document.querySelectorAll('.consent-checkbox').forEach(cb => cb.checked = false);
     document.querySelectorAll('.title-chip').forEach(c => c.classList.remove('selected'));
 
@@ -1795,10 +1968,56 @@ class CompanionApp {
     bindInput('inputHausnummer', 'hausnummer');
     bindInput('inputAdresszusatz', 'adresszusatz');
     bindInput('inputOrt', 'ort');
+    bindInput('inputEmail', 'email');
     const krankenkasseEl = document.getElementById('inputKrankenkasse');
+    const oegkRegionGroup = document.getElementById('oegkRegionGroup');
+    const oegkRegionEl = document.getElementById('inputOegkRegion');
+    const emailEl = document.getElementById('inputEmail');
+    if (emailEl) {
+      emailEl.setAttribute('inputmode', 'none');
+      emailEl.setAttribute('autocomplete', 'off');
+    }
     if (krankenkasseEl) {
       krankenkasseEl.onchange = (event) => {
         this.formData.krankenkasse = event.target.value;
+        if (this.formData.krankenkasse !== 'ÖGK') {
+          this.formData.krankenkasseRegion = '';
+          if (oegkRegionEl) oegkRegionEl.value = '';
+        }
+        if (oegkRegionGroup) {
+          oegkRegionGroup.classList.toggle(
+            'hidden',
+            this.formData.krankenkasse !== 'ÖGK'
+          );
+        }
+        this.updateSummaryCard();
+        this.validateCurrentStep();
+      };
+    }
+    if (oegkRegionEl) {
+      oegkRegionEl.onchange = (event) => {
+        this.formData.krankenkasseRegion = event.target.value;
+        this.updateSummaryCard();
+        this.validateCurrentStep();
+      };
+    }
+
+    const btnSkipSvnr = document.getElementById('btnSkipSvnr');
+    if (btnSkipSvnr) {
+      btnSkipSvnr.onclick = () => {
+        this.formData.vsnrNummer = '';
+        this.formData.vsnrGeburtsdatum = '';
+        this.formData.vsnrFull = '';
+        this.formData.vsnrSkipped = true;
+        const laufnummerInput = document.getElementById('inputVsnrNummer');
+        const birthDateInput = document.getElementById('inputVsnrGeburtsdatum');
+        if (laufnummerInput) laufnummerInput.value = '';
+        if (birthDateInput) birthDateInput.value = '';
+        const badge = document.getElementById('svnrValidationBadge');
+        if (badge) {
+          badge.className = 'status-badge neutral';
+          badge.textContent = 'SV-Nummer übersprungen';
+        }
         this.updateSummaryCard();
         this.validateCurrentStep();
       };
@@ -1886,6 +2105,7 @@ class CompanionApp {
     const targetId = (this.activeNumpadTarget === 'vsnrNummer') ? 'inputVsnrNummer' : 'inputVsnrGeburtsdatum';
     const inputElem = document.getElementById(targetId);
     if (!inputElem) return;
+    this.formData.vsnrSkipped = false;
 
     let currentVal = inputElem.value;
     const maxLen = (this.activeNumpadTarget === 'vsnrNummer') ? 4 : 6;
@@ -1991,6 +2211,92 @@ class CompanionApp {
     if (pinInput) pinInput.value = this.config.adminPin;
 
     this.renderAdminContractsList();
+    this.loadDgkpSettings();
+    window.requestAnimationFrame(() => {
+      if (this.dgkpSignaturePad) this.dgkpSignaturePad.resizeCanvas();
+    });
+  }
+
+  async loadDgkpSettings() {
+    const status = document.getElementById('adminDgkpSettingsStatus');
+    const phoneInput = document.getElementById('adminDgkpPhone');
+    if (!status || !phoneInput || !this.dgkpSignaturePad) return;
+    if (!this.connection.token) {
+      status.textContent = 'Bitte zuerst den Praxis-PC über den QR-Code verbinden.';
+      return;
+    }
+
+    status.textContent = 'DGKP-Daten werden vom Praxis-PC geladen...';
+    try {
+      const response = await fetch(`${this.getServerBaseUrl()}/dgkp-settings`, {
+        headers: { Authorization: `Bearer ${this.connection.token}` },
+        cache: 'no-store'
+      });
+      const data = await response.json();
+      if (!response.ok || data.status !== 'ok') {
+        throw new Error(data.message || `Laden fehlgeschlagen (HTTP ${response.status}).`);
+      }
+
+      phoneInput.value = data.phone || '';
+      if (data.signature) {
+        await this.dgkpSignaturePad.loadDataURL(data.signature);
+      } else {
+        this.dgkpSignaturePad.clear();
+      }
+      status.textContent = data.signature
+        ? 'DGKP-Daten vom Praxis-PC geladen.'
+        : 'Noch keine DGKP-Unterschrift gespeichert.';
+    } catch (error) {
+      status.textContent = `DGKP-Daten konnten nicht geladen werden: ${error.message}`;
+    }
+  }
+
+  async saveDgkpSettings() {
+    const status = document.getElementById('adminDgkpSettingsStatus');
+    const phoneInput = document.getElementById('adminDgkpPhone');
+    const saveButton = document.getElementById('btnSaveDgkpSettings');
+    if (!status || !phoneInput || !this.dgkpSignaturePad) return;
+    const phone = phoneInput.value.trim();
+    const signature = this.dgkpSignaturePad.toDataURL();
+    if (!phone || phone.length > 50) {
+      status.textContent = 'Bitte eine Telefonnummer mit höchstens 50 Zeichen eingeben.';
+      return;
+    }
+    if (!signature) {
+      status.textContent = 'Bitte zuerst die DGKP-Unterschrift zeichnen.';
+      return;
+    }
+    if (!this.connection.token) {
+      status.textContent = 'Bitte zuerst den Praxis-PC über den QR-Code verbinden.';
+      return;
+    }
+
+    if (saveButton) saveButton.disabled = true;
+    status.textContent = 'DGKP-Daten werden zum Praxis-PC übertragen...';
+    try {
+      const response = await fetch(`${this.getServerBaseUrl()}/dgkp-settings`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.connection.token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ phone, signature })
+      });
+      const data = await response.json();
+      if (!response.ok || data.status !== 'ok') {
+        throw new Error(data.message || `Speichern fehlgeschlagen (HTTP ${response.status}).`);
+      }
+      status.textContent = 'DGKP-Telefonnummer und Unterschrift wurden gespeichert.';
+      await this.showAppDialog(
+        'DGKP-Daten gespeichert',
+        'Telefonnummer und Unterschrift wurden mit LeprendiX auf dem Praxis-PC synchronisiert.',
+        { variant: 'success' }
+      );
+    } catch (error) {
+      status.textContent = `DGKP-Daten konnten nicht gespeichert werden: ${error.message}`;
+    } finally {
+      if (saveButton) saveButton.disabled = false;
+    }
   }
 
   setupAdminControls() {
@@ -2039,6 +2345,20 @@ class CompanionApp {
         this.savePersistedState();
         await this.showAppDialog('Gespeichert', 'Die Praxiseinstellungen wurden gespeichert.', { variant: 'success' });
       };
+    }
+
+    const btnClearDgkpSignature = document.getElementById('btnClearDgkpSignature');
+    if (btnClearDgkpSignature) {
+      btnClearDgkpSignature.onclick = () => {
+        if (this.dgkpSignaturePad) this.dgkpSignaturePad.clear();
+        const status = document.getElementById('adminDgkpSettingsStatus');
+        if (status) status.textContent = 'Unterschrift gelöscht. Zeichnen Sie neu und speichern Sie.';
+      };
+    }
+
+    const btnSaveDgkpSettings = document.getElementById('btnSaveDgkpSettings');
+    if (btnSaveDgkpSettings) {
+      btnSaveDgkpSettings.onclick = () => this.saveDgkpSettings();
     }
   }
 

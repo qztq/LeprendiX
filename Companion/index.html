@@ -107,6 +107,7 @@
                 <th>SV-Nummer</th>
                 <th>Wohnort</th>
                 <th>Status</th>
+                <th aria-label="Aktionen"></th>
               </tr>
             </thead>
             <tbody id="dashRecentTbody">
@@ -311,6 +312,9 @@
               <div style="margin-top: 14px;">
                 <span id="svnrValidationBadge" class="status-badge neutral">Eingabe: 0/10 Ziffern</span>
               </div>
+              <button type="button" id="btnSkipSvnr" class="btn-secondary" style="height: 44px; margin-top: 12px;">
+                SV-Nummer überspringen
+              </button>
             </div>
 
             <!-- Touch Numpad -->
@@ -366,17 +370,31 @@
                 <input type="text" id="inputOrt" class="input-touch input-resetable use-virtual-keyboard" placeholder="z. B. Wien" inputmode="none" autocomplete="off" required>
               </div>
             </div>
+            <div class="form-grid-2" style="margin-top: 10px;">
+              <div class="form-group">
+                <label for="inputKrankenkasse">Krankenkasse *</label>
+                <select id="inputKrankenkasse" class="input-touch input-resetable" required>
+                  <option value="">Bitte auswählen</option>
+                  <option value="ÖGK">ÖGK</option>
+                  <option value="SVS">SVS</option>
+                  <option value="BVAEB">BVAEB</option>
+                  <option value="KFA">KFA</option>
+                  <option value="Privat / Selbstzahler">Privat / Selbstzahler</option>
+                  <option value="Sonstige">Sonstige</option>
+                </select>
+              </div>
+              <div id="oegkRegionGroup" class="form-group hidden">
+                <label for="inputOegkRegion">ÖGK-Gebiet *</label>
+                <select id="inputOegkRegion" class="input-touch input-resetable">
+                  <option value="">Bitte auswählen</option>
+                  <option value="Wien">Wien</option>
+                  <option value="NÖ">NÖ</option>
+                </select>
+              </div>
+            </div>
             <div class="form-group" style="margin-top: 10px;">
-              <label for="inputKrankenkasse">Krankenkasse *</label>
-              <select id="inputKrankenkasse" class="input-touch input-resetable" required>
-                <option value="">Bitte auswählen</option>
-                <option value="ÖGK">ÖGK</option>
-                <option value="SVS">SVS</option>
-                <option value="BVAEB">BVAEB</option>
-                <option value="KFA">KFA</option>
-                <option value="Privat / Selbstzahler">Privat / Selbstzahler</option>
-                <option value="Sonstige">Sonstige</option>
-              </select>
+              <label for="inputEmail">E-Mail (optional)</label>
+              <input type="text" id="inputEmail" class="input-touch input-resetable use-virtual-keyboard" placeholder="name@beispiel.at" maxlength="254" inputmode="none" autocomplete="off">
             </div>
           </div>
         </section>
@@ -623,6 +641,26 @@
             target="_blank"
             rel="noopener"
           ><span>APK von GitHub herunterladen</span></a>
+        </div>
+
+        <div class="admin-card">
+          <h3>DGKP-Stammdaten</h3>
+          <p class="text-muted" style="font-size: 13px; margin-bottom: 12px;">
+            Telefonnummer und Unterschrift für Materialbestellungen. Die Daten werden mit LeprendiX auf dem Praxis-PC synchronisiert.
+          </p>
+          <div class="form-group">
+            <label for="adminDgkpPhone">Telefon-/Handy-Nr.:</label>
+            <input type="tel" id="adminDgkpPhone" class="input-touch" style="height: 44px; font-size: 15px;" maxlength="50">
+          </div>
+          <label for="adminDgkpSignatureCanvas">DGKP-Unterschrift (mit Finger oder Stylus zeichnen):</label>
+          <div class="signature-canvas-wrapper admin-dgkp-signature">
+            <canvas id="adminDgkpSignatureCanvas" class="signature-pad"></canvas>
+          </div>
+          <div style="display: flex; gap: 10px; margin-top: 12px;">
+            <button type="button" id="btnClearDgkpSignature" class="btn-secondary" style="height: 44px;">Unterschrift löschen</button>
+            <button type="button" id="btnSaveDgkpSettings" class="btn-nav btn-nav-next" style="height: 44px;">DGKP-Daten speichern</button>
+          </div>
+          <p id="adminDgkpSettingsStatus" class="text-muted" style="font-size: 13px; margin-top: 10px;" role="status" aria-live="polite"></p>
         </div>
 
         <div class="admin-card">

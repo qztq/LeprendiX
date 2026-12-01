@@ -769,7 +769,7 @@ body {
   border: 2px solid #94a3b8;
   border-radius: var(--radius-md);
   box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
-  padding: 8px 12px 10px;
+  padding: 10px 14px 12px;
   z-index: 50;
   animation: slideUpKeyboard 0.2s ease-out;
 }
@@ -783,8 +783,8 @@ body {
 .numeric-keyboard .kb-row .kb-key {
   flex: 1;
   min-width: 0;
-  height: 48px;
-  font-size: 20px;
+  height: 58px;
+  font-size: 23px;
 }
 
 .numeric-keyboard .kb-row:last-child .kb-key {
@@ -800,9 +800,9 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 6px;
+  padding-bottom: 8px;
   border-bottom: 1px solid #e2e8f0;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .keyboard-field-indicator {
@@ -814,9 +814,10 @@ body {
 .btn-kb-tool {
   background: #f1f5f9;
   border: 1px solid var(--border-color);
-  padding: 4px 10px;
+  min-height: 42px;
+  padding: 6px 14px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -824,23 +825,23 @@ body {
 .keyboard-keys-grid {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .kb-row {
   display: flex;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .kb-key {
-  height: 44px;
-  min-width: 38px;
-  padding: 0 10px;
+  height: 56px;
+  min-width: 44px;
+  padding: 0 12px;
   background: #f8fafc;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
   color: #0f172a;
   cursor: pointer;
@@ -857,7 +858,7 @@ body {
 }
 
 .kb-key.shift-key {
-  min-width: 54px;
+  min-width: 64px;
   background: #e2e8f0;
 }
 
@@ -868,31 +869,38 @@ body {
 }
 
 .kb-key.backspace-key {
-  min-width: 54px;
+  min-width: 64px;
   background: #e2e8f0;
 }
 
 .kb-key.space-key {
   flex: 2;
-  min-width: 140px;
-  font-size: 13px;
+  min-width: 160px;
+  font-size: 15px;
   color: var(--text-muted);
 }
 
 .kb-key.next-key {
-  min-width: 100px;
+  min-width: 112px;
   background: var(--primary);
   color: #ffffff;
   border-color: var(--primary);
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .kb-key.clear-key {
-  min-width: 44px;
+  min-width: 52px;
   background: #fee2e2;
   color: #dc2626;
-  font-size: 14px;
+  font-size: 16px;
 }
+
+.numpad-btn {
+  min-height: 64px;
+  font-size: 25px;
+}
+
+.numpad-btn.action { font-size: 18px; }
 
 
 /* ======================================================== */
@@ -1230,7 +1238,13 @@ body {
   cursor: crosshair;
 }
 
-#signatureCanvas { width: 100%; height: 100%; display: block; }
+#signatureCanvas, .signature-pad {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+.admin-dgkp-signature { height: 180px; margin-top: 6px; }
 .signature-baseline { position: absolute; bottom: 36px; left: 16px; right: 16px; border-bottom: 1px solid #cbd5e1; pointer-events: none; }
 .signature-helper-text { position: absolute; bottom: 12px; left: 16px; font-size: 12px; color: var(--text-light); pointer-events: none; }
 
@@ -1338,6 +1352,50 @@ body {
 .admin-table td {
   padding: 8px 10px;
   border-bottom: 1px solid #f1f5f9;
+}
+
+.patient-row-actions {
+  position: relative;
+  width: 36px;
+}
+
+.patient-row-actions-toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--text-main);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  list-style: none;
+}
+
+.patient-row-actions-toggle::-webkit-details-marker { display: none; }
+
+.patient-row-actions-item {
+  position: absolute;
+  z-index: 20;
+  top: 36px;
+  right: 0;
+  width: max-content;
+  max-width: 240px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--text-main);
+  box-shadow: var(--shadow-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.patient-row-actions-item:disabled {
+  color: var(--text-muted);
+  cursor: wait;
 }
 
 .admin-contract-row {
