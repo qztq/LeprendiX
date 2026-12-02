@@ -11,7 +11,9 @@
 
 Die Android-Konfiguration verwendet Capacitor 8.6.0, Android Gradle Plugin
 8.13.0 und den Gradle Wrapper 8.14.3. Die App-ID lautet
-`com.qztq.leprendixcompanion`; als Mindestversion ist Android API 24 festgelegt.
+`com.leprendix.android`; als Mindestversion ist Android API 24 festgelegt. Die
+Paket-ID wird in `capacitor.config.json` über `appId` festgelegt und muss mit
+der in der Google Play Console registrierten ID übereinstimmen.
 
 ## Debug-APK erstellen
 
@@ -26,10 +28,8 @@ npx cap add android
 
 npx cap sync android
 $versionName = (Get-Content .\version.txt -Raw).Trim()
-$versionCodeMatch = Select-String -Path .\android\app\build.gradle -Pattern '^\s*versionCode\s+(\d+)\s*$'
 if (-not $versionName) { throw "version.txt ist leer" }
-if (-not $versionCodeMatch) { throw "versionCode in android\app\build.gradle nicht gefunden" }
-$versionCode = [int]$versionCodeMatch.Matches[0].Groups[1].Value + 1
+$versionCode = [int]($versionName -replace '\.', '')
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 Set-Location android
 .\gradlew.bat assembleDebug
@@ -37,26 +37,29 @@ Set-Location android
 
 `android:stage` kopiert die Companion-Webdateien nach `build/companion-web`.
 `android:prepare` setzt die Android-Version und richtet die nötigen Manifest-
-Berechtigungen ein. Die Befehle lesen den `version-name` automatisch aus
-`version.txt` und erhöhen den `versionCode` aus der lokalen
-`android/app/build.gradle` um eins. `android:prepare` speichert den neuen Code
-dort, damit der nächste lokale Build ihn weiter erhöhen kann. Da der Android-
-Ordner nicht eingecheckt wird, muss bei einer neu erzeugten Android-App zuerst
-deren `versionCode` auf den Wert der zuletzt veröffentlichten APK gesetzt
-werden. Jeder Update-Code muss größer als der zuletzt veröffentlichte sein.
+Berechtigungen ein. Der `versionCode` entsteht wie im Release-Workflow durch
+Entfernen der Punkte aus der Version in `version.txt`, zum Beispiel `2.1.5`
+→ `215`.
 
 Die Debug-APK befindet sich nach dem Build unter
 `android/app/build/outputs/apk/debug/app-debug.apk`. Sie ist zum lokalen Testen
 gedacht und kann keine installierte Release-APK ersetzen, wenn diese mit einem
 anderen Schlüssel signiert ist.
 
-## Release-APK erstellen
+## Release erstellen
 
-Release-Updates müssen mit demselben Keystore, Schlüsselalias und Passwort wie
-die bisherige Release-App signiert werden. Die GitHub-Actions-Workflow-Datei
-`.github/workflows/companion-android-release.yml` übernimmt Build und Signierung
-für Release-Tags der Form `companion-v<version>`. Dafür müssen die Repository-
-Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+Den kompletten Release (Windows Portable-ZIP, Windows-Installer und Android-APK)
+erstellt `.github/workflows/release.yml`, sobald eine höhere `X.Y.Z`-Version in
+`version.txt` auf den Standardbranch gepusht wird. Alternativ lässt sich der
+Workflow in GitHub unter **Actions → Build and publish LeprendiX release →
+Run workflow** starten. Er prüft die Version gegen das letzte veröffentlichte
+nummerierte Release sowie den daraus berechneten Android-`versionCode`,
+aktualisiert Versionsbeispiele und Versions-Badge in der README und
+veröffentlicht anschließend alle drei Dateien mit generierten Releasenotes.
+
+Die Android-APK muss weiterhin mit demselben Keystore, Schlüsselalias und
+Passwort wie die bisherige Release-App signiert werden. Dafür müssen die
+Repository-Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS` und `ANDROID_KEY_PASSWORD` eingerichtet sein. Ein lokaler
 `assembleRelease`-Build ist ohne entsprechende Signierkonfiguration nicht als
 installierbares Release-Update verwendbar.

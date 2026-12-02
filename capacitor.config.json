@@ -1,0 +1,8 @@
+{
+  "appId": "com.leprendix.android",
+  "appName": "LeprendiX Companion",
+  "webDir": "build/companion-web",
+  "android": {
+    "allowMixedContent": true
+  }
+}
