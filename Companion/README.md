@@ -53,9 +53,9 @@ erstellt `.github/workflows/release.yml`, sobald eine höhere `X.Y.Z`-Version in
 `version.txt` auf den Standardbranch gepusht wird. Alternativ lässt sich der
 Workflow in GitHub unter **Actions → Build and publish LeprendiX release →
 Run workflow** starten. Er prüft die Version gegen das letzte veröffentlichte
-nummerierte Release sowie den daraus berechneten Android-`versionCode`,
-aktualisiert Versionsbeispiele und Versions-Badge in der README und
+nummerierte Release sowie den daraus berechneten Android-`versionCode` und
 veröffentlicht anschließend alle drei Dateien mit generierten Releasenotes.
+Versions-Badge und Versionsbeispiel in der README aktualisieren Sie manuell.
 
 Die Android-APK muss weiterhin mit demselben Keystore, Schlüsselalias und
 Passwort wie die bisherige Release-App signiert werden. Dafür müssen die

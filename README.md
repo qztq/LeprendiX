@@ -108,8 +108,8 @@ To create a debug APK, set the app version and Android version code manually,
 then prepare and build:
 
 ```powershell
-$versionName = "2.1.5"
-$versionCode = 215
+$versionName = "2.2.0"
+$versionCode = 220
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 .\android\gradlew.bat -p .\android assembleDebug
 ```
@@ -128,10 +128,11 @@ installation, and update requirements, see the complete
 Update `version.txt` to a valid `X.Y.Z` version that is higher than the latest
 published numbered release, then commit and push that change to the repository's
 default branch. The workflow also rejects a version whose generated Android
-`versionCode` would not increase. It builds all three release files, updates
-this README, and publishes a GitHub Release with generated release notes
-automatically. You can also start the workflow manually from **GitHub → Actions
-→ Build and publish LeprendiX release → Run workflow**; the same checks apply.
+`versionCode` would not increase. It builds all three release files and
+publishes a GitHub Release with generated release notes automatically. Update
+the version badge and Android version example in this README yourself. You can
+also start the workflow manually from **GitHub → Actions → Build and publish
+LeprendiX release → Run workflow**; the same checks apply.
 
 The Android APK is signed with the configured release keystore. Repository
 Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,

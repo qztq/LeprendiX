@@ -39,46 +39,11 @@ def validate(latest_tag):
     print(f"version_code={version_code}")
 
 
-def update_readme():
-    version = read_version()
-    readme_path = ROOT / "README.md"
-    content = readme_path.read_bytes().decode("utf-8")
-    newline = "\r\n" if "\r\n" in content else "\n"
-
-    content, badge_count = re.subn(
-        r'(version-)[0-9]+\.[0-9]+\.[0-9]+(-blue" alt="Version )'
-        r"[0-9]+\.[0-9]+\.[0-9]+",
-        rf"\g<1>{version}\g<2>{version}",
-        content,
-        count=1,
-    )
-    content, snippet_count = re.subn(
-        r'(?m)^(\$versionName = ")[^"]+(")\r?\n'
-        r'(\$versionCode = )\d+\r?$',
-        lambda match: (
-            f"{match.group(1)}{version}{match.group(2)}{newline}"
-            f"{match.group(3)}{version.replace('.', '')}"
-        ),
-        content,
-        count=1,
-    )
-    if badge_count != 1 or snippet_count != 1:
-        raise ValueError(
-            "Expected one version badge and one Android version snippet in README.md; "
-            f"found {badge_count} and {snippet_count}."
-        )
-    readme_path.write_bytes(content.encode("utf-8"))
-
-
 def main():
-    if len(sys.argv) == 2 and sys.argv[1] == "update-readme":
-        update_readme()
-    elif len(sys.argv) == 3 and sys.argv[1] == "validate":
+    if len(sys.argv) == 3 and sys.argv[1] == "validate":
         validate(sys.argv[2])
     else:
-        raise SystemExit(
-            "Usage: release.py validate <latest-tag> | update-readme"
-        )
+        raise SystemExit("Usage: release.py validate <latest-tag>")
 
 
 if __name__ == "__main__":

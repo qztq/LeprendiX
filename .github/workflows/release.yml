@@ -216,33 +216,12 @@ jobs:
     needs: [validate, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
       - name: Download release files
         uses: actions/download-artifact@v4
         with:
           pattern: "*-release"
           merge-multiple: true
           path: release-assets
-
-      - name: Update README version and push it
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          if [ "$(tr -d '\r\n' < version.txt)" != "$VERSION" ]; then
-            echo "::error::version.txt changed after release validation."
-            exit 1
-          fi
-          python scripts/release.py update-readme
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "docs: update README for release $VERSION"
-            git push origin "HEAD:$DEFAULT_BRANCH"
-          fi
 
       - name: Publish GitHub release with generated release notes
         env:
