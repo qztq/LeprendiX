@@ -67,7 +67,7 @@ jobs:
             "--contents-directory", ".",
             "--distpath", "output",
             "--workpath", "build\pyinstaller",
-            "--specpath", "build\pyinstaller"
+            "--specpath", "."
           )
           $seenData = @{}
           foreach ($option in $config.pyinstallerOptions) {
