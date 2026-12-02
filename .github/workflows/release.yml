@@ -1,0 +1,257 @@
+name: Build and publish LeprendiX release
+
+on:
+  push:
+    paths:
+      - version.txt
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: leprendix-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Require the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::Releases must run from the default branch ($DEFAULT_BRANCH)."
+            exit 1
+          fi
+
+      - name: Find latest published versioned release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST_TAG="$(gh release list --limit 1000 \
+            --json tagName,isDraft,isPrerelease \
+            --jq '[.[] | select((.isDraft == false) and (.isPrerelease == false)) | .tagName | select(test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] // ""')"
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Validate version and Android version code
+        id: version
+        run: python scripts/release.py validate "${{ steps.latest.outputs.tag }}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install application and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install auto-py-to-exe Flask geopy Pillow PyMuPDF python-docx qrcode requests
+
+      - name: Build the portable application from exe_config.json
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .\output, .\build\pyinstaller | Out-Null
+          $config = Get-Content .\exe_config.json -Raw | ConvertFrom-Json
+          $arguments = @(
+            "--noconfirm", "--onedir", "--windowed",
+            "--name", "LeprendiX",
+            "--icon", "assets\favicon.ico",
+            "--contents-directory", ".",
+            "--distpath", "output",
+            "--workpath", "build\pyinstaller",
+            "--specpath", "build\pyinstaller"
+          )
+          $seenData = @{}
+          foreach ($option in $config.pyinstallerOptions) {
+            if ($option.optionDest -eq "hiddenimports" -and $option.value) {
+              $arguments += @("--hidden-import", $option.value)
+            }
+            if ($option.optionDest -eq "datas" -and $option.value) {
+              $parts = $option.value -split ";", 2
+              if ($parts.Count -ne 2) {
+                throw "Invalid datas entry in exe_config.json: $($option.value)"
+              }
+              if (-not $seenData.ContainsKey($option.value)) {
+                $arguments += @("--add-data", "$($parts[0]);$($parts[1])")
+                $seenData[$option.value] = $true
+              }
+            }
+          }
+          $arguments += "start.py"
+          & pyinstaller @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path .\output\LeprendiX\LeprendiX.exe)) {
+            throw "PyInstaller did not create output\LeprendiX\LeprendiX.exe."
+          }
+
+      - name: Create portable ZIP
+        run: Compress-Archive -Path .\output\LeprendiX -DestinationPath .\output\LeprendiX_Portable.zip -CompressionLevel Optimal
+
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+
+      - name: Build Windows installer
+        run: |
+          makensis /V3 installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
+          Move-Item .\LeprendiX_Win64.exe .\output\LeprendiX_Win64.exe
+
+      - name: Upload Windows release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            output/LeprendiX_Portable.zip
+            output/LeprendiX_Win64.exe
+          if-no-files-found: error
+
+  build-android:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Stage public Companion app files
+        run: python scripts/stage_companion_web.py
+
+      - name: Install Capacitor dependencies
+        run: npm ci
+
+      - name: Generate the Android project
+        run: npx cap add android
+
+      - name: Copy Companion web assets
+        run: npx cap sync android
+
+      - name: Configure app version
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+        run: npm run android:prepare -- --version-code "$VERSION_CODE" --version-name "$VERSION"
+
+      - name: Check release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::GitHub Actions secret $name is required to sign the Companion APK."
+              exit 1
+            fi
+          done
+
+      - name: Prepare signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/companion-release.jks"
+
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Sign release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/companion-release.jks" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out LeprendiX_Mobile.apk \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify LeprendiX_Mobile.apk
+
+      - name: Upload Android release file
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: LeprendiX_Mobile.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download release files
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*-release"
+          merge-multiple: true
+          path: release-assets
+
+      - name: Update README version and push it
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$(tr -d '\r\n' < version.txt)" != "$VERSION" ]; then
+            echo "::error::version.txt changed after release validation."
+            exit 1
+          fi
+          python scripts/release.py update-readme
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "docs: update README for release $VERSION"
+            git push origin "HEAD:$DEFAULT_BRANCH"
+          fi
+
+      - name: Publish GitHub release with generated release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            release-assets/LeprendiX_Portable.zip \
+            release-assets/LeprendiX_Win64.exe \
+            release-assets/LeprendiX_Mobile.apk \
+            --title "LeprendiX $VERSION" \
+            --generate-notes \
+            --target HEAD

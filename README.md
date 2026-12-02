@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.0.1-blue" alt="Version 2.0.1">
+  <img src="https://img.shields.io/badge/version-2.1.5-blue" alt="Version 2.1.5">
   <a href="LICENSE.txt">
     <img src="https://img.shields.io/badge/license-CC%20BY--NC--ND%204.0-lightgrey" alt="CC BY-NC-ND 4.0 License">
   </a>
@@ -109,21 +109,33 @@ then prepare and build:
 
 ```powershell
 $versionName = "2.1.5"
-$versionCode = 8
+$versionCode = 215
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 .\android\gradlew.bat -p .\android assembleDebug
 ```
 
-Replace `2.1.2` with the app version and set `versionCode` to a number higher
-than the previous distributed APK; Android requires each update's code to
-increase. `android:prepare` writes these values to the local Gradle file. The
-Android project is not checked in, so when creating a fresh project, start with
-the latest distributed `versionCode`.
+The Android `versionCode` is the app version with dots removed (for example
+`2.1.5` becomes `215`). The Android project is not checked in, so this value is
+calculated for every build.
 
 The debug APK is written to
 `android/app/build/outputs/apk/debug/app-debug.apk`. For release signing,
 installation, and update requirements, see the complete
 [Android Companion build guide](Companion/README.md).
+
+## Publish a release
+
+Update `version.txt` to a valid `X.Y.Z` version that is higher than the latest
+published numbered release, then commit and push that change to the repository's
+default branch. The workflow also rejects a version whose generated Android
+`versionCode` would not increase. It builds all three release files, updates
+this README, and publishes a GitHub Release with generated release notes
+automatically. You can also start the workflow manually from **GitHub → Actions
+→ Build and publish LeprendiX release → Run workflow**; the same checks apply.
+
+The Android APK is signed with the configured release keystore. Repository
+Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` must be set up before releasing.
 
 ## Project layout
 
@@ -132,7 +144,7 @@ installation, and update requirements, see the complete
 | `src/` | Desktop application modules |
 | `assets/` | Shared application images and document template |
 | `Companion/` | Mobile Companion web application and local server |
-| `scripts/` | Companion staging and Android preparation scripts |
+| `scripts/` | Companion staging, Android preparation, and release validation |
 | `android/` | Capacitor Android project |
 
 ## Data and privacy
