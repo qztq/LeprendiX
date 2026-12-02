@@ -237,4 +237,4 @@ jobs:
             release-assets/LeprendiX_Mobile.apk \
             --title "$VERSION" \
             --generate-notes \
-            --target HEAD
+            --target "$GITHUB_SHA"
