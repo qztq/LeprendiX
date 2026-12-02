@@ -102,7 +102,14 @@ jobs:
 
       - name: Build Windows installer
         run: |
-          makensis /V3 installer.nsi
+          $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $makensis -or -not (Test-Path $makensis)) {
+            throw "NSIS was installed but makensis.exe could not be found."
+          }
+          & $makensis /V3 installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
           Move-Item .\LeprendiX_Win64.exe .\output\LeprendiX_Win64.exe
 
