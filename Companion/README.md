@@ -29,7 +29,7 @@ npx cap add android
 npx cap sync android
 $versionName = (Get-Content .\version.txt -Raw).Trim()
 if (-not $versionName) { throw "version.txt ist leer" }
-$versionCode = [int]($versionName -replace '\.', '')
+$versionCode = [int](python scripts/release.py version-code $versionName)
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 Set-Location android
 .\gradlew.bat assembleDebug
@@ -37,9 +37,8 @@ Set-Location android
 
 `android:stage` kopiert die Companion-Webdateien nach `build/companion-web`.
 `android:prepare` setzt die Android-Version und richtet die nötigen Manifest-
-Berechtigungen ein. Der `versionCode` entsteht wie im Release-Workflow durch
-Entfernen der Punkte aus der Version in `version.txt`, zum Beispiel `2.1.5`
-→ `215`.
+Berechtigungen ein. Der `versionCode` wird nach demselben Schema wie im
+Release-Workflow mit `scripts/release.py` berechnet.
 
 Die Debug-APK befindet sich nach dem Build unter
 `android/app/build/outputs/apk/debug/app-debug.apk`. Sie ist zum lokalen Testen
@@ -56,6 +55,19 @@ Run workflow** starten. Er prüft die Version gegen das letzte veröffentlichte
 nummerierte Release sowie den daraus berechneten Android-`versionCode` und
 veröffentlicht anschließend alle drei Dateien mit generierten Releasenotes.
 Versions-Badge und Versionsbeispiel in der README aktualisieren Sie manuell.
+
+Für einen GitHub-Pre-Release starten Sie **Actions → Publish pre-release** auf
+dem Branch `nightly` und geben eine Version wie `2.2.1-rc.1` ein. Die
+`version.txt` auf diesem Branch muss dazu `2.2.1` enthalten. RC-Nummern 1–98
+werden für Vorabversionen reserviert; die finale `2.2.1` erhält Code `2020199`
+und kann danach als Update installiert werden. Eine Vorabversion wird mit
+dem Release-Keystore signiert.
+
+Der separate **Nightly build** erstellt bei Pushes auf den Branch `nightly`
+und täglich um 02:00 UTC Test-Artefakte. Die Windows-Pakete und eine Debug-APK
+stehen im jeweiligen GitHub-Actions-Lauf für 14 Tage zum Download bereit. Die
+Nightly-APK ist nicht mit dem Google-Play-Release-Schlüssel signiert und dient
+nicht als Update für eine installierte Play-Store-Version.
 
 Die Android-APK muss weiterhin mit demselben Keystore, Schlüsselalias und
 Passwort wie die bisherige Release-App signiert werden. Dafür müssen die

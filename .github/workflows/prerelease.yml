@@ -1,0 +1,273 @@
+name: Publish pre-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Pre-release version, for example 2.2.1-rc.1
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: leprendix-prerelease
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - name: Require the nightly branch
+        run: |
+          if [ "$GITHUB_REF_NAME" != "nightly" ]; then
+            echo "::error::Start this workflow on the nightly branch."
+            exit 1
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Find latest stable release
+        id: latest-stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST_TAG="$(gh release list --limit 1000 \
+            --json tagName,isDraft,isPrerelease \
+            --jq '[.[] | select((.isDraft == false) and (.isPrerelease == false)) | .tagName | select(test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] // ""')"
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Find latest pre-release
+        id: latest-prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST_TAG="$(gh release list --limit 1000 \
+            --json tagName,isDraft,isPrerelease \
+            --jq '[.[] | select((.isDraft == false) and (.isPrerelease == true)) | .tagName | select(test("^v?[0-9]+\\.[0-9]+\\.[0-9]+-rc\\.[0-9]+$"))][0] // ""')"
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Validate pre-release version and Android version code
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+          LATEST_TAG: ${{ steps.latest-stable.outputs.tag }}
+          LATEST_PRERELEASE_TAG: ${{ steps.latest-prerelease.outputs.tag }}
+        run: |
+          python scripts/release.py validate-prerelease \
+            "$VERSION" "$LATEST_TAG" "$LATEST_PRERELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - name: Check out nightly source
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install application and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install auto-py-to-exe Flask geopy Pillow PyMuPDF python-docx qrcode requests
+
+      - name: Build the portable application from exe_config.json
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .\output, .\build\pyinstaller | Out-Null
+          $config = Get-Content .\exe_config.json -Raw | ConvertFrom-Json
+          $arguments = @(
+            "--noconfirm", "--onedir", "--windowed",
+            "--name", "LeprendiX",
+            "--icon", "assets\favicon.ico",
+            "--contents-directory", ".",
+            "--distpath", "output",
+            "--workpath", "build\pyinstaller",
+            "--specpath", "."
+          )
+          $seenData = @{}
+          foreach ($option in $config.pyinstallerOptions) {
+            if ($option.optionDest -eq "hiddenimports" -and $option.value) {
+              $arguments += @("--hidden-import", $option.value)
+            }
+            if ($option.optionDest -eq "datas" -and $option.value) {
+              $parts = $option.value -split ";", 2
+              if ($parts.Count -ne 2) {
+                throw "Invalid datas entry in exe_config.json: $($option.value)"
+              }
+              if (-not $seenData.ContainsKey($option.value)) {
+                $arguments += @("--add-data", "$($parts[0]);$($parts[1])")
+                $seenData[$option.value] = $true
+              }
+            }
+          }
+          $arguments += "start.py"
+          & pyinstaller @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path .\output\LeprendiX\LeprendiX.exe)) {
+            throw "PyInstaller did not create output\LeprendiX\LeprendiX.exe."
+          }
+
+      - name: Create portable ZIP
+        run: Compress-Archive -Path .\output\LeprendiX -DestinationPath .\output\LeprendiX_Portable.zip -CompressionLevel Optimal
+
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+
+      - name: Build Windows installer
+        run: |
+          $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $makensis -or -not (Test-Path $makensis)) {
+            throw "NSIS was installed but makensis.exe could not be found."
+          }
+          & $makensis /V3 installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
+          Move-Item .\LeprendiX_Win64.exe .\output\LeprendiX_Win64.exe
+
+      - name: Upload Windows pre-release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: prerelease-windows
+          path: |
+            output/LeprendiX_Portable.zip
+            output/LeprendiX_Win64.exe
+          if-no-files-found: error
+
+  build-android:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out nightly source
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Stage public Companion app files
+        run: python scripts/stage_companion_web.py
+
+      - name: Install Capacitor dependencies
+        run: npm ci
+
+      - name: Generate the Android project
+        run: npx cap add android
+
+      - name: Copy Companion web assets
+        run: npx cap sync android
+
+      - name: Configure pre-release app version
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+        run: npm run android:prepare -- --version-code "$VERSION_CODE" --version-name "$VERSION"
+
+      - name: Check release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::GitHub Actions secret $name is required to sign the pre-release APK."
+              exit 1
+            fi
+          done
+
+      - name: Prepare signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/companion-release.jks"
+
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+
+      - name: Sign release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/companion-release.jks" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out LeprendiX_Mobile.apk \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify LeprendiX_Mobile.apk
+
+      - name: Upload Android pre-release file
+        uses: actions/upload-artifact@v4
+        with:
+          name: prerelease-android
+          path: LeprendiX_Mobile.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out nightly source
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Download pre-release files
+        uses: actions/download-artifact@v4
+        with:
+          pattern: prerelease-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            release-assets/LeprendiX_Portable.zip \
+            release-assets/LeprendiX_Win64.exe \
+            release-assets/LeprendiX_Mobile.apk \
+            --title "$VERSION" \
+            --generate-notes \
+            --prerelease \
+            --target "$GITHUB_SHA"

@@ -109,14 +109,17 @@ then prepare and build:
 
 ```powershell
 $versionName = "2.2.1"
-$versionCode = 221
+$versionCode = [int](python scripts/release.py version-code $versionName)
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 .\android\gradlew.bat -p .\android assembleDebug
 ```
 
-The Android `versionCode` is the app version with dots removed (for example
-`2.1.5` becomes `215`). The Android project is not checked in, so this value is
-calculated for every build.
+The Android `versionCode` reserves values 1–98 for release candidates and 99
+for the final version. For example, `2.2.1-rc.1` has code `2020101`, while
+`2.2.1` has code `2020199`. Use the same scheme for every Android build; the
+Android project is not checked in, so calculate the value when preparing it.
+The helper also calculates candidate codes:
+`python scripts/release.py version-code 2.2.1-rc.1`.
 
 The debug APK is written to
 `android/app/build/outputs/apk/debug/app-debug.apk`. For release signing,
@@ -134,9 +137,20 @@ the version badge and Android version example in this README yourself. You can
 also start the workflow manually from **GitHub → Actions → Build and publish
 LeprendiX release → Run workflow**; the same checks apply.
 
+To publish a release candidate, update `version.txt` on the `nightly` branch to
+the upcoming stable version (for example `2.2.1`), then start **Actions →
+Publish pre-release** on that branch and enter `2.2.1-rc.1`. RC numbers 1–98
+are reserved for pre-releases; the final stable version receives slot 99, so it
+can update an installed RC. The workflow signs the APK with the configured
+release keystore and publishes all three assets as a GitHub pre-release.
+
 The Android APK is signed with the configured release keystore. Repository
 Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` must be set up before releasing.
+
+The separate **Nightly build** workflow builds the `nightly` branch on each
+push and every day at 02:00 UTC. It uploads Windows packages and a debug APK as
+GitHub Actions artifacts for 14 days; it does not publish a GitHub Release.
 
 ## Project layout
 
@@ -146,6 +160,7 @@ Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
 | `assets/` | Shared application images and document template |
 | `Companion/` | Mobile Companion web application and local server |
 | `scripts/` | Companion staging, Android preparation, and release validation |
+| `tests/` | Python unit tests |
 | `android/` | Capacitor Android project |
 
 ## Data and privacy
