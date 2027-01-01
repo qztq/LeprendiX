@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - nightly
+  pull_request:
+    branches:
+      - nightly
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
@@ -12,11 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: leprendix-nightly
+  group: leprendix-nightly-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
   build-windows:
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - name: Check out nightly branch
@@ -108,12 +112,12 @@ jobs:
       - name: Check out nightly branch
         uses: actions/checkout@v7
         with:
-          ref: nightly
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'nightly' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Set up Java
@@ -153,9 +157,11 @@ jobs:
         run: ./gradlew assembleDebug
 
       - name: Rename nightly APK
+        if: github.event_name != 'pull_request'
         run: cp android/app/build/outputs/apk/debug/app-debug.apk LeprendiX_Mobile-nightly.apk
 
       - name: Upload Android nightly artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: nightly-android-${{ github.run_number }}

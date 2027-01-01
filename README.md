@@ -83,9 +83,9 @@ one-directory application. You can also open auto-py-to-exe and load
 
 ### Build the Android Companion
 
-The Android build uses Node.js 22 or later, Java 21, and Android SDK platform
+The Android build uses Node.js 24 or later, Java 21, and Android SDK platform
 36 with Build Tools 36.0.0. Capacitor Android, Capacitor Core, and the Capacitor
-CLI are pinned to 8.6.0 in `package.json`; the Gradle wrapper is 8.14.3 and
+CLI are pinned to 9.2.1 in `package.json`; the Gradle wrapper is 8.14.3 and
 Android Gradle Plugin is 8.13.0.
 
 From the project root, install the locked npm dependencies and prepare the
