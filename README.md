@@ -104,6 +104,11 @@ npx cap add android
 npx cap sync android
 ```
 
+The Android preparation step installs the Companion's "Patienten erstellen"
+home-screen widget into the generated project. If the app ID has changed,
+Android treats it as a different app, so remove/re-add the app's widget from
+the launcher after installing the new APK.
+
 To create a debug APK, set the app version and Android version code manually,
 then prepare and build:
 

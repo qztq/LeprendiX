@@ -1,0 +1,51 @@
+package {{JAVA_PACKAGE}};
+
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.webkit.JavascriptInterface;
+
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    static final String ACTION_CREATE_PATIENT =
+            "{{JAVA_PACKAGE}}.action.CREATE_PATIENT";
+    private static final String WIDGET_PREFERENCES = "create_patient_widget";
+    private static final String PENDING_CREATE_PATIENT = "pending_create_patient";
+
+    @Override
+    public void onCreate(android.os.Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getBridge().getWebView().addJavascriptInterface(
+                new WidgetActionBridge(), "LeprendiXWidget");
+        recordWidgetAction(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        recordWidgetAction(intent);
+    }
+
+    private void recordWidgetAction(Intent intent) {
+        if (intent != null && ACTION_CREATE_PATIENT.equals(intent.getAction())) {
+            getSharedPreferences(WIDGET_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PENDING_CREATE_PATIENT, true)
+                    .apply();
+        }
+    }
+
+    private final class WidgetActionBridge {
+        @JavascriptInterface
+        public boolean consumeCreatePatientRequest() {
+            SharedPreferences preferences =
+                    getSharedPreferences(WIDGET_PREFERENCES, MODE_PRIVATE);
+            if (!preferences.getBoolean(PENDING_CREATE_PATIENT, false)) {
+                return false;
+            }
+            preferences.edit().remove(PENDING_CREATE_PATIENT).apply();
+            return true;
+        }
+    }
+}

@@ -36,9 +36,11 @@ Set-Location android
 ```
 
 `android:stage` kopiert die Companion-Webdateien nach `build/companion-web`.
-`android:prepare` setzt die Android-Version und richtet die nötigen Manifest-
-Berechtigungen ein. Der `versionCode` wird nach demselben Schema wie im
-Release-Workflow mit `scripts/release.py` berechnet.
+`android:prepare` richtet das Companion-Widget und die nötigen Manifest-
+Berechtigungen ein und setzt die Android-Version. Wenn sich die App-ID ändert,
+behandelt Android die App als neue Anwendung; vorhandene Widget-Platzierungen
+müssen danach im Launcher neu hinzugefügt werden. Der `versionCode` wird nach
+demselben Schema wie im Release-Workflow mit `scripts/release.py` berechnet.
 
 Die Debug-APK befindet sich nach dem Build unter
 `android/app/build/outputs/apk/debug/app-debug.apk`. Sie ist zum lokalen Testen

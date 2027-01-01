@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="leprendix_widget_create_patient_title">Patienten erstellen</string>
+    <string name="leprendix_widget_create_patient_description">Direkt einen neuen Patienten in der Companion-App erfassen.</string>
+    <string name="leprendix_widget_create_patient_eyebrow">LEPRENDIX COMPANION</string>
+    <string name="leprendix_widget_create_patient_subtitle">Neue Patientendaten erfassen</string>
+</resources>
