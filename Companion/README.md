@@ -2,14 +2,14 @@
 
 ## Voraussetzungen
 
-- Node.js 22 oder neuer
+- Node.js 24 oder neuer
 - Java Development Kit (JDK) 21
 - Android SDK mit Plattform 36 und Build Tools 36.0.0
 - Python 3 mit `npm`-Skripten ausführbar über den Befehl `python`
 - Für Release-Updates: derselbe Android-Keystore und Schlüssel wie bei der
   bisherigen Release-APK
 
-Die Android-Konfiguration verwendet Capacitor 8.6.0, Android Gradle Plugin
+Die Android-Konfiguration verwendet Capacitor 9.2.1, Android Gradle Plugin
 8.13.0 und den Gradle Wrapper 8.14.3. Die App-ID lautet
 `com.leprendix.android`; als Mindestversion ist Android API 24 festgelegt. Die
 Paket-ID wird in `capacitor.config.json` über `appId` festgelegt und muss mit
@@ -66,10 +66,11 @@ und kann danach als Update installiert werden. Eine Vorabversion wird mit
 dem Release-Keystore signiert.
 
 Der separate **Nightly build** erstellt bei Pushes auf den Branch `nightly`
-und täglich um 02:00 UTC Test-Artefakte. Die Windows-Pakete und eine Debug-APK
-stehen im jeweiligen GitHub-Actions-Lauf für 14 Tage zum Download bereit. Die
-Nightly-APK ist nicht mit dem Google-Play-Release-Schlüssel signiert und dient
-nicht als Update für eine installierte Play-Store-Version.
+und täglich um 02:00 UTC Test-Artefakte. Pull Requests in `nightly` durchlaufen
+zusätzlich den Android-Debug-Build. Die Windows-Pakete und eine Debug-APK stehen
+in den Nightly-Läufen für 14 Tage zum Download bereit. Die Nightly-APK ist nicht
+mit dem Google-Play-Release-Schlüssel signiert und dient nicht als Update für
+eine installierte Play-Store-Version.
 
 Die Android-APK muss weiterhin mit demselben Keystore, Schlüsselalias und
 Passwort wie die bisherige Release-App signiert werden. Dafür müssen die

@@ -20,12 +20,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out nightly branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: nightly
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -93,7 +93,7 @@ jobs:
           Move-Item .\LeprendiX_Win64.exe .\output\LeprendiX_Win64.exe
 
       - name: Upload Windows nightly artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-windows-${{ github.run_number }}
           path: |
@@ -106,24 +106,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out nightly branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: nightly
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
@@ -156,7 +156,7 @@ jobs:
         run: cp android/app/build/outputs/apk/debug/app-debug.apk LeprendiX_Mobile-nightly.apk
 
       - name: Upload Android nightly artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-android-${{ github.run_number }}
           path: LeprendiX_Mobile-nightly.apk

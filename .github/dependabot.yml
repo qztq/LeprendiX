@@ -2,13 +2,19 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: "/"
+    target-branch: nightly
     schedule:
       interval: weekly
+    groups:
+      capacitor:
+        patterns:
+          - "@capacitor/*"
     commit-message:
       prefix: "chore(deps)"
 
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: nightly
     schedule:
       interval: weekly
     groups:
