@@ -1,0 +1,83 @@
+name: Nightly PR checks
+
+on:
+  pull_request:
+    branches: [nightly]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Compile Python sources
+        run: python -m compileall -q start.py src scripts tests
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Stage Companion app
+        run: python scripts/stage_companion_web.py
+
+      - name: Install Capacitor dependencies
+        run: npm ci
+
+      - name: Generate Android project
+        run: npx cap add android
+
+      - name: Sync Companion app
+        run: npx cap sync android
+
+      - name: Configure debug APK version
+        run: |
+          VERSION="$(tr -d '\r\n' < version.txt)"
+          VERSION_CODE="$(python scripts/release.py version-code "$VERSION")"
+          npm run android:prepare -- --version-code "$VERSION_CODE" --version-name "$VERSION"
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
