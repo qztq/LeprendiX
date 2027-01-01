@@ -3,6 +3,8 @@ name: Python tests
 on:
   push:
   pull_request:
+    branches-ignore:
+      - nightly
 
 permissions:
   contents: read
