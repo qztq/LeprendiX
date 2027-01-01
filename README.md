@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.1.5-blue" alt="Version 2.1.5">
+  <img src="https://img.shields.io/badge/version-2.2.3-blue" alt="Version 2.1.5">
   <a href="LICENSE.txt">
     <img src="https://img.shields.io/badge/license-CC%20BY--NC--ND%204.0-lightgrey" alt="CC BY-NC-ND 4.0 License">
   </a>
@@ -113,7 +113,7 @@ To create a debug APK, set the app version and Android version code manually,
 then prepare and build:
 
 ```powershell
-$versionName = "2.2.1"
+$versionName = "2.2.3"
 $versionCode = [int](python scripts/release.py version-code $versionName)
 npm run android:prepare -- --version-code $versionCode --version-name $versionName
 .\android\gradlew.bat -p .\android assembleDebug
