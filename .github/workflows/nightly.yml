@@ -1,0 +1,164 @@
+name: Nightly build
+
+on:
+  push:
+    branches:
+      - nightly
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leprendix-nightly
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out nightly branch
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install application and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install auto-py-to-exe Flask geopy Pillow PyMuPDF python-docx qrcode requests
+
+      - name: Build portable application
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .\output, .\build\pyinstaller | Out-Null
+          $config = Get-Content .\exe_config.json -Raw | ConvertFrom-Json
+          $arguments = @(
+            "--noconfirm", "--onedir", "--windowed",
+            "--name", "LeprendiX",
+            "--icon", "assets\favicon.ico",
+            "--contents-directory", ".",
+            "--distpath", "output",
+            "--workpath", "build\pyinstaller",
+            "--specpath", "."
+          )
+          $seenData = @{}
+          foreach ($option in $config.pyinstallerOptions) {
+            if ($option.optionDest -eq "hiddenimports" -and $option.value) {
+              $arguments += @("--hidden-import", $option.value)
+            }
+            if ($option.optionDest -eq "datas" -and $option.value) {
+              $parts = $option.value -split ";", 2
+              if ($parts.Count -ne 2) {
+                throw "Invalid datas entry in exe_config.json: $($option.value)"
+              }
+              if (-not $seenData.ContainsKey($option.value)) {
+                $arguments += @("--add-data", "$($parts[0]);$($parts[1])")
+                $seenData[$option.value] = $true
+              }
+            }
+          }
+          $arguments += "start.py"
+          & pyinstaller @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path .\output\LeprendiX\LeprendiX.exe)) {
+            throw "PyInstaller did not create output\LeprendiX\LeprendiX.exe."
+          }
+
+      - name: Package portable ZIP
+        run: Compress-Archive -Path .\output\LeprendiX -DestinationPath .\output\LeprendiX_Portable.zip -CompressionLevel Optimal
+
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+
+      - name: Build Windows installer
+        run: |
+          $makensis = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $makensis -or -not (Test-Path $makensis)) {
+            throw "NSIS was installed but makensis.exe could not be found."
+          }
+          & $makensis /V3 installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE." }
+          Move-Item .\LeprendiX_Win64.exe .\output\LeprendiX_Win64.exe
+
+      - name: Upload Windows nightly artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-windows-${{ github.run_number }}
+          path: |
+            output/LeprendiX_Portable.zip
+            output/LeprendiX_Win64.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out nightly branch
+        uses: actions/checkout@v4
+        with:
+          ref: nightly
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Stage Companion app
+        run: python scripts/stage_companion_web.py
+
+      - name: Install Capacitor dependencies
+        run: npm ci
+
+      - name: Generate Android project
+        run: npx cap add android
+
+      - name: Sync Companion app
+        run: npx cap sync android
+
+      - name: Configure debug APK version
+        run: |
+          VERSION="$(tr -d '\r\n' < version.txt)"
+          VERSION_CODE="$(python scripts/release.py version-code "$VERSION")"
+          npm run android:prepare -- --version-code "$VERSION_CODE" --version-name "$VERSION"
+
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Rename nightly APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LeprendiX_Mobile-nightly.apk
+
+      - name: Upload Android nightly artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-android-${{ github.run_number }}
+          path: LeprendiX_Mobile-nightly.apk
+          if-no-files-found: error
+          retention-days: 14

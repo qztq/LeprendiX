@@ -1,0 +1,33 @@
+package {{JAVA_PACKAGE}};
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.Context;
+import android.content.Intent;
+import android.widget.RemoteViews;
+
+{{RESOURCE_IMPORT}}public class CreatePatientWidgetProvider extends AppWidgetProvider {
+    @Override
+    public void onUpdate(
+            Context context,
+            AppWidgetManager appWidgetManager,
+            int[] appWidgetIds
+    ) {
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setAction(MainActivity.ACTION_CREATE_PATIENT);
+        PendingIntent launchPendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        for (int appWidgetId : appWidgetIds) {
+            RemoteViews views = new RemoteViews(
+                    context.getPackageName(), R.layout.create_patient_widget);
+            views.setOnClickPendingIntent(R.id.create_patient_widget, launchPendingIntent);
+            appWidgetManager.updateAppWidget(appWidgetId, views);
+        }
+    }
+}
